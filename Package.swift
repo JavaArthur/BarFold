@@ -5,7 +5,9 @@ let package = Package(
     products: [.executable(name: "BarFold", targets: ["BarFold"])],
     targets: [
         .target(name: "BarFoldCore"),
-        .executableTarget(name: "BarFold", dependencies: ["BarFoldCore"]),
+        .target(name: "BarFoldDesign"),
+        .executableTarget(name: "BarFoldAssets", dependencies: ["BarFoldDesign"], path: "scripts/BarFoldAssets"),
+        .executableTarget(name: "BarFold", dependencies: ["BarFoldCore", "BarFoldDesign"]),
         .executableTarget(name: "BarFoldCoreChecks", dependencies: ["BarFoldCore"], path: "Tests/BarFoldCoreChecks")
     ]
 )

@@ -1,5 +1,6 @@
 import AppKit
 import BarFoldCore
+import BarFoldDesign
 
 final class StatusLayout {
     let bar = NSStatusBar.system
@@ -7,7 +8,8 @@ final class StatusLayout {
     let divider: NSStatusItem
     private(set) var permanent: NSStatusItem?
     private var mode: FoldMode = .expanded
-    var onToggle: (() -> Void)?
+    var onPrimary: (() -> Void)?
+    var onPalette: (() -> Void)?
     var onMenu: (() -> Void)?
     var onHover: (() -> Void)?
     private let actions = StatusActions()
@@ -23,7 +25,7 @@ final class StatusLayout {
         }
         divider = bar.statusItem(withLength: 22)
         divider.autosaveName = "\(prefix).Divider"
-        control = bar.statusItem(withLength: 30)
+        control = bar.statusItem(withLength: 24)
         control.autosaveName = "\(prefix).Control"
         control.button?.target = actions
         control.button?.action = #selector(StatusActions.clicked(_:))
@@ -32,7 +34,8 @@ final class StatusLayout {
             guard let self else { return }
             if NSApp.currentEvent?.type == .rightMouseUp || NSApp.currentEvent?.modifierFlags.contains(.control) == true {
                 self.onMenu?()
-            } else { self.onToggle?() }
+            } else if NSApp.currentEvent?.modifierFlags.contains(.option) == true { self.onPalette?() }
+            else { self.onPrimary?() }
         }
         configureDivider(divider, title: "│", label: "左侧图标折叠；按住 Command 拖动图标到此线左侧")
         if let button = control.button {
@@ -67,9 +70,18 @@ final class StatusLayout {
         let width = MenuGeometry.blockerLength(screenWidths: NSScreen.screens.map { $0.frame.width })
         divider.length = mode == .collapsed ? width : 22
         permanent?.length = mode == .allVisible ? 22 : width
-        control.button?.image = NSImage(systemSymbolName: mode == .collapsed ? "chevron.left" : "chevron.right", accessibilityDescription: "BarFold")
-        control.button?.toolTip = mode == .collapsed ? "BarFold · 点击展开，右键打开菜单" : "BarFold · 点击折叠，右键打开菜单"
-        control.button?.setAccessibilityLabel(mode == .collapsed ? "BarFold，展开图标" : "BarFold，折叠图标")
+        control.button?.image = BrandIcon.status(mode == .collapsed ? .folded : mode == .allVisible ? .arranging : .expanded)
+        control.button?.imagePosition = .imageOnly
+        control.button?.imageScaling = .scaleNone
+        control.button?.title = ""
+        updateActionLabel()
+    }
+    var primaryAction: PrimaryAction = .fold { didSet { updateActionLabel() } }
+    private func updateActionLabel() {
+        let action = primaryAction == .palette ? "打开图标面板" : mode == .collapsed ? "展开图标" : "折叠图标"
+        let state = mode == .collapsed ? "已折叠" : mode == .allVisible ? "整理全部" : "已展开"
+        control.button?.toolTip = "BarFold · \(state)\n点击\(action) · ⌥ 点击打开面板 · 右键菜单"
+        control.button?.setAccessibilityLabel("BarFold，\(state)，\(action)")
     }
     func popUp(_ menu: NSMenu) {
         control.menu = menu

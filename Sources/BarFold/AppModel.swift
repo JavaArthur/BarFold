@@ -14,6 +14,12 @@ import BarFoldCore
     @Published var loginEnabled = false
     @Published var operationInProgress = false
     @Published var configurationLocked = false
+    @Published private(set) var paletteVisible = false
+    @Published private(set) var searchFocusRequest = 0
+    private var paletteTimer: Timer?
+    private var recordingShortcut = false
+    var paletteRefreshActive: Bool { paletteTimer?.isValid == true }
+    var shortcutLabel: String { ShortcutPolicy.label(key: preferences.shortcutKeyCode, modifiers: preferences.shortcutModifiers, displayKey: preferences.shortcutDisplayKey) }
     let layout: StatusLayout
     let store: PreferencesStore
     private var fold = FoldState()
@@ -22,7 +28,7 @@ import BarFoldCore
     private let interaction = ItemInteraction()
     private var timer: Timer?
     private var captureTask: Task<Void, Never>?
-    private var refreshVersion = 0
+    private(set) var refreshVersion = 0
     private var heldWindows = Set<ObjectIdentifier>()
     private var settingsWindow: NSWindow?
     private var paletteWindow: NSWindow?
@@ -39,15 +45,18 @@ import BarFoldCore
         do { preferences = try store.load() }
         catch { configurationLocked = true; message = "配置文件无法读取，已保留原文件。当前以默认设置运行且不写入：\(error.localizedDescription)" }
         layout.enablePermanent(preferences.alwaysHiddenEnabled)
-        layout.onToggle = { [weak self] in self?.toggle() }
+        layout.onPrimary = { [weak self] in self?.performPrimaryAction() }
+        layout.onPalette = { [weak self] in self?.showPalette() }
+        layout.primaryAction = preferences.primaryAction
         layout.onMenu = { [weak self] in self?.showMenu() }
         layout.onHover = { [weak self] in self?.hover() }
-        hotKey.action = { [weak self] in self?.toggle() }
+        hotKey.action = { [weak self] in self?.performPrimaryAction() }
         if !testMode { applyShortcut() }
         loginEnabled = SMAppService.mainApp.status == .enabled
         setMode(preferences.setupCompleted && preferences.launchCollapsed ? .collapsed : .expanded)
         NotificationCenter.default.addObserver(self, selector: #selector(screenChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(activated), name: NSApplication.didBecomeActiveNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(deactivated), name: NSApplication.didResignActiveNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(screenChanged), name: NSWorkspace.didWakeNotification, object: nil)
     }
     func start() { if !preferences.setupCompleted && !testMode { showSettings() } }
@@ -65,11 +74,35 @@ import BarFoldCore
         }
     }
     func toggle() { setMode(mode == .collapsed ? .expanded : .collapsed) }
+    func performPrimaryAction() {
+        if preferences.primaryAction == .fold { toggle() }
+        else if paletteVisible && !preferences.palettePinned { closePalette() }
+        else { showPalette() }
+    }
     func updatePreferences(_ mutate: (inout Preferences) -> Void) {
         guard !configurationLocked else { return }
         var next = preferences; mutate(&next)
-        do { try store.save(next); preferences = next; layout.enablePermanent(next.alwaysHiddenEnabled); applyShortcut(); scheduleCollapse() }
-        catch { message = "设置未保存：\(error.localizedDescription)" }
+        do {
+            _ = try next.validated()
+            if !testMode && !recordingShortcut && !hotKey.register(key: next.shortcutKeyCode, modifiers: next.shortcutModifiers, enabled: next.shortcutEnabled) {
+                message = "这个快捷键已被占用，已保留原快捷键。"; return
+            }
+            try store.save(next); preferences = next
+            layout.primaryAction = next.primaryAction
+            layout.enablePermanent(next.alwaysHiddenEnabled)
+            paletteWindow?.level = next.palettePinned ? .floating : .normal
+            scheduleCollapse(); configurePaletteRefresh()
+        } catch {
+            if !testMode { applyShortcut() }
+            message = "设置未保存：\(error.localizedDescription)"
+        }
+    }
+    func setRecordingShortcut(_ recording: Bool) {
+        recordingShortcut = recording
+        if !testMode {
+            if recording { hotKey.register(key: 0, modifiers: 0, enabled: false) }
+            else { applyShortcut() }
+        }
     }
     private func applyShortcut() {
         if !hotKey.register(key: preferences.shortcutKeyCode, modifiers: preferences.shortcutModifiers, enabled: preferences.shortcutEnabled) {
@@ -116,6 +149,11 @@ import BarFoldCore
         accessibilityGranted = ItemCatalog.accessibilityPermission; screenGranted = ItemCatalog.screenPermission
         loginEnabled = SMAppService.mainApp.status == .enabled
     }
+    @objc private func deactivated() {
+        if recordingShortcut { settingsWindow?.makeFirstResponder(nil) }
+        setRecordingShortcut(false)
+        if paletteVisible && !preferences.palettePinned && !operationInProgress { closePalette() }
+    }
     func requestAccessibility() { ItemCatalog.requestAccessibility(); activated() }
     func requestScreenshots() {
         ItemCatalog.requestScreenRecording(); activated()
@@ -147,16 +185,38 @@ import BarFoldCore
             window.contentView = NSHostingView(rootView: PaletteView(model: self)); paletteWindow = window
         }
         if let window = paletteWindow {
-            hold(window)
+            hold(window); paletteVisible = true
+            window.level = preferences.palettePinned ? .floating : .normal
             let screen = layout.control.button?.window?.screen ?? NSScreen.main
             if let frame = screen?.visibleFrame { window.setFrameTopLeftPoint(NSPoint(x: max(frame.minX, frame.maxX - window.frame.width - 16), y: frame.maxY - 14)) }
             window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true)
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.refresh() }
+        configurePaletteRefresh()
+        searchFocusRequest += 1
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+            guard let self, self.paletteVisible else { return }; self.refresh()
+        }
+    }
+    func closePalette() { paletteWindow?.close() }
+    private func configurePaletteRefresh() {
+        paletteTimer?.invalidate(); paletteTimer = nil
+        guard preferences.paletteAutoRefresh, paletteVisible else { return }
+        paletteTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard let self, PaletteRefreshPolicy.shouldRefresh(enabled: self.preferences.paletteAutoRefresh,
+                    visible: self.paletteVisible, occluded: self.paletteWindow?.occlusionState.contains(.visible) != true,
+                    operating: self.operationInProgress, refreshing: self.refreshInProgress) else { return }
+                self.refresh()
+            }
+        }
+    }
+    private func stopPaletteRefresh() {
+        paletteTimer?.invalidate(); paletteTimer = nil
+        captureTask?.cancel(); refreshVersion += 1; refreshInProgress = false
     }
     func beginArrangement() { setMode(.allVisible); DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in self?.refresh() } }
     func refresh() {
-        guard !operationInProgress, let divider = layout.dividerRect else { return }
+        guard paletteVisible, !operationInProgress, let divider = layout.dividerRect else { return }
         captureTask?.cancel(); refreshVersion += 1
         let version = refreshVersion
         accessibilityGranted = ItemCatalog.accessibilityPermission; screenGranted = ItemCatalog.screenPermission
@@ -178,14 +238,20 @@ import BarFoldCore
         guard !operationInProgress else { return }
         if !accessibilityGranted { requestAccessibility(); message = "授权后，刷新面板再点击图标。"; return }
         operationInProgress = true
+        stopPaletteRefresh(); paletteVisible = false
         paletteWindow?.orderOut(nil)
         Task {
             try? await Task.sleep(nanoseconds: 120_000_000)
             do {
                 try await interaction.click(item)
-                if let window = paletteWindow { release(window) }
-                scheduleCollapse()
-            } catch { message = error.localizedDescription; paletteWindow?.makeKeyAndOrderFront(nil) }
+                if preferences.palettePinned {
+                    paletteVisible = true; paletteWindow?.orderFront(nil); configurePaletteRefresh()
+                } else {
+                    if let window = paletteWindow { release(window) }
+                    if mode == .allVisible { setMode(.expanded) }
+                    items.removeAll(); scheduleCollapse()
+                }
+            } catch { message = error.localizedDescription; paletteVisible = true; paletteWindow?.makeKeyAndOrderFront(nil); configurePaletteRefresh() }
             operationInProgress = false
         }
     }
@@ -213,7 +279,11 @@ import BarFoldCore
     func windowWillClose(_ notification: Notification) {
         if let window = notification.object as? NSWindow {
             release(window)
-            if window === paletteWindow { captureTask?.cancel(); refreshInProgress = false; if mode == .allVisible { setMode(.expanded) } }
+            if window === settingsWindow { setRecordingShortcut(false) }
+            if window === paletteWindow {
+                paletteVisible = false; stopPaletteRefresh(); items.removeAll()
+                if mode == .allVisible { setMode(.expanded) }
+            }
         }
     }
     func showMenu() {
@@ -235,5 +305,5 @@ import BarFoldCore
     @objc private func menuArrange() { showPalette(arrange: true) }
     @objc private func menuSettings() { showSettings() }
     @objc private func menuQuit() { NSApp.terminate(nil) }
-    func cleanup() { timer?.invalidate(); hoverWork?.cancel(); captureTask?.cancel(); layout.cleanup() }
+    func cleanup() { timer?.invalidate(); hoverWork?.cancel(); stopPaletteRefresh(); layout.cleanup() }
 }

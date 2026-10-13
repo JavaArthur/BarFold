@@ -15,7 +15,13 @@ import BarFoldCore
         if let index = arguments.firstIndex(of: "--config"), arguments.indices.contains(index + 1) {
             config = URL(fileURLWithPath: arguments[index + 1])
         } else {
-            config = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("BarFold/config.json")
+            let bundleID = Bundle.main.bundleIdentifier ?? "cn.aichanning.BarFold"
+            if bundleID == "cn.aichanning.BarFold.Smoke" || bundleID == "cn.aichanning.BarFold.Review" {
+                // Reopening a QA bundle without arguments must never load the production configuration.
+                config = FileManager.default.temporaryDirectory.appendingPathComponent("BarFold-QA/\(bundleID)/config.json")
+            } else {
+                config = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("BarFold/config.json")
+            }
         }
         let appMenu = NSMenu()
         let rootItem = NSMenuItem(); appMenu.addItem(rootItem)

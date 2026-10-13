@@ -80,5 +80,42 @@ check("unsafe shortcut and invalid timeout rejected") {
     preferences = Preferences(); preferences.autoCollapseSeconds = -3
     do { _ = try preferences.validated(); return false } catch { return true }
 }
+check("v0.1 configuration migrates without changing existing choices") {
+    var old = Preferences(); old.autoCollapseSeconds = 15; old.alwaysHiddenEnabled = true; old.shortcutKeyCode = 46
+    var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as! [String: Any]
+    for key in ["primaryAction", "palettePinned", "paletteAutoRefresh", "shortcutDisplayKey"] { object.removeValue(forKey: key) }
+    let migrated = try JSONDecoder().decode(Preferences.self, from: JSONSerialization.data(withJSONObject: object))
+    return migrated == old && migrated.primaryAction == .fold && migrated.paletteAutoRefresh && !migrated.palettePinned
+}
+check("new options and custom shortcut persist together") {
+    var value = Preferences(); value.primaryAction = .palette; value.palettePinned = true; value.paletteAutoRefresh = false
+    value.shortcutKeyCode = 40; value.shortcutModifiers = 0x1200; value.shortcutDisplayKey = "K"
+    let store = PreferencesStore(url: temp.appendingPathComponent("new.json")); try store.save(value)
+    return try store.load() == value
+}
+check("missing legacy fields still reject malformed configuration") {
+    var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Preferences())) as! [String: Any]
+    object.removeValue(forKey: "alwaysHiddenEnabled")
+    do { _ = try JSONDecoder().decode(Preferences.self, from: JSONSerialization.data(withJSONObject: object)); return false }
+    catch { return true }
+}
+check("modifier-only and shift-only shortcuts are rejected") {
+    !ShortcutPolicy.isValid(key: 56, modifiers: 0x900) && !ShortcutPolicy.isValid(key: 11, modifiers: 0x200) &&
+    ShortcutPolicy.isValid(key: 40, modifiers: 0x1200)
+}
+check("custom shortcut display matches its actual modifiers") {
+    ShortcutPolicy.label(key: 40, modifiers: 0x1200, displayKey: "K") == "⌃⇧K" &&
+    ShortcutPolicy.label(key: 11, modifiers: 0x900, displayKey: nil) == "⌥⌘B"
+}
+check("hidden, occluded or busy palettes never refresh") {
+    !PaletteRefreshPolicy.shouldRefresh(enabled: true, visible: false, occluded: false, operating: false, refreshing: false) &&
+    !PaletteRefreshPolicy.shouldRefresh(enabled: true, visible: true, occluded: true, operating: false, refreshing: false) &&
+    !PaletteRefreshPolicy.shouldRefresh(enabled: true, visible: true, occluded: false, operating: true, refreshing: false) &&
+    !PaletteRefreshPolicy.shouldRefresh(enabled: true, visible: true, occluded: false, operating: false, refreshing: true)
+}
+check("visible idle palette refreshes only when enabled") {
+    PaletteRefreshPolicy.shouldRefresh(enabled: true, visible: true, occluded: false, operating: false, refreshing: false) &&
+    !PaletteRefreshPolicy.shouldRefresh(enabled: false, visible: true, occluded: false, operating: false, refreshing: false)
+}
 print("\(total - failures)/\(total) checks passed")
 exit(failures == 0 ? 0 : 1)
