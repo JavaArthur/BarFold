@@ -7,44 +7,55 @@ final class StatusLayout {
     let control: NSStatusItem
     let divider: NSStatusItem
     private(set) var permanent: NSStatusItem?
+    private var dividerPad: NSStatusItem?
+    private var permanentPad: NSStatusItem?
     private var mode: FoldMode = .expanded
     var onPrimary: (() -> Void)?
     var onPalette: (() -> Void)?
     var onMenu: (() -> Void)?
-    var onHover: (() -> Void)?
     private let actions = StatusActions()
-    private var hoverView: HoverView?
     private let prefix: String
-    private let defaults: UserDefaults
+    private let split = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
 
     init(prefix: String = "BarFold", defaults: UserDefaults = .standard) {
-        self.prefix = prefix; self.defaults = defaults
-        for (name, position) in [("Control", 0), ("Divider", 1), ("Always", 2)] {
-            let key = "NSStatusItem Preferred Position \(prefix).\(name)"
-            if defaults.object(forKey: key) == nil { defaults.set(position, forKey: key) }
+        self.prefix = prefix
+        // Keep the control near the right edge even on a crowded menu bar. High
+        // divider indices initially leave the user's existing icons unfolded.
+        // Keep saved positions unless these are the untouched pre-27 startup hints.
+        let positions = split ? ["Control", "DividerPad", "Divider", "AlwaysPad", "Always"] : ["Control", "Divider", "Always"]
+        let key = { (name: String) in "NSStatusItem Preferred Position \(prefix).\(name)" }
+        let migrate = split && defaults.object(forKey: key("DividerPad")) == nil
+            && defaults.integer(forKey: key("Control")) == 0 && defaults.integer(forKey: key("Divider")) == 1
+        for (index, name) in positions.enumerated() where migrate || defaults.object(forKey: key(name)) == nil {
+            let controlPosition = split ? 1 : 0
+            defaults.set(name == "Control" ? controlPosition : 1000 + index, forKey: key(name))
         }
-        divider = bar.statusItem(withLength: 22)
-        divider.autosaveName = "\(prefix).Divider"
+
         control = bar.statusItem(withLength: 24)
         control.autosaveName = "\(prefix).Control"
+        control.isVisible = true
+        if split { dividerPad = Self.makePad("\(prefix).DividerPad") }
+        divider = bar.statusItem(withLength: 22)
+        divider.autosaveName = "\(prefix).Divider"
         control.button?.target = actions
         control.button?.action = #selector(StatusActions.clicked(_:))
         control.button?.sendAction(on: [.leftMouseUp, .rightMouseUp])
         actions.action = { [weak self] in
             guard let self else { return }
-            if NSApp.currentEvent?.type == .rightMouseUp || NSApp.currentEvent?.modifierFlags.contains(.control) == true {
-                self.onMenu?()
-            } else if NSApp.currentEvent?.modifierFlags.contains(.option) == true { self.onPalette?() }
+            let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
+            if NSApp.currentEvent?.type == .rightMouseUp || flags.contains(.control) { self.onMenu?() }
+            else if flags.contains(.option) { self.onPalette?() }
             else { self.onPrimary?() }
         }
-        configureDivider(divider, title: "│", label: "左侧图标折叠；按住 Command 拖动图标到此线左侧")
-        if let button = control.button {
-            let view = HoverView(frame: button.bounds)
-            view.autoresizingMask = [.width, .height]
-            view.onHover = { [weak self] in self?.onHover?() }
-            button.addSubview(view); hoverView = view
-        }
+        configureDivider(divider, title: "│", label: "按住 ⌘ 将不常用图标拖到实线左侧")
         apply(.expanded)
+    }
+
+    private static func makePad(_ name: String) -> NSStatusItem {
+        let pad = NSStatusBar.system.statusItem(withLength: 0)
+        pad.autosaveName = name
+        pad.button?.setAccessibilityElement(false)
+        return pad
     }
 
     private func configureDivider(_ item: NSStatusItem, title: String, label: String) {
@@ -54,28 +65,44 @@ final class StatusLayout {
         item.button?.toolTip = label
         item.button?.setAccessibilityLabel(label)
     }
+
     func enablePermanent(_ enabled: Bool) {
-        if enabled && permanent == nil {
+        guard enabled != (permanent != nil) else { return }
+        if enabled {
+            if split { permanentPad = Self.makePad("\(prefix).AlwaysPad") }
             let item = bar.statusItem(withLength: 22)
             item.autosaveName = "\(prefix).Always"
-            configureDivider(item, title: "┊", label: "始终隐藏分界线；左侧图标仅在整理时显示")
+            configureDivider(item, title: "┊", label: "始终隐藏分界线，左侧图标仅在整理时显示")
             permanent = item
-        } else if !enabled, let item = permanent {
-            bar.removeStatusItem(item); permanent = nil
+        } else {
+            if let permanent { bar.removeStatusItem(permanent) }
+            if let permanentPad { bar.removeStatusItem(permanentPad) }
+            permanent = nil
+            permanentPad = nil
         }
         apply(mode)
     }
+
     func apply(_ mode: FoldMode) {
         self.mode = mode
-        let width = MenuGeometry.blockerLength(screenWidths: NSScreen.screens.map { $0.frame.width })
-        divider.length = mode == .collapsed ? width : 22
-        permanent?.length = mode == .allVisible ? 22 : width
+        let screen = control.button?.window?.screen ?? NSScreen.main
+        let width = split
+            ? MenuGeometry.splitBlockerLength(screenWidth: Double(screen?.frame.width ?? 1440))
+            : MenuGeometry.blockerLength(screenWidths: NSScreen.screens.map { $0.frame.width })
+        func resize(_ item: NSStatusItem?, _ length: CGFloat) {
+            if let item, item.length != length { item.length = length }
+        }
+        resize(dividerPad, mode == .collapsed ? width : 0)
+        resize(divider, mode == .collapsed ? width : 22)
+        resize(permanentPad, mode == .allVisible ? 0 : width)
+        resize(permanent, mode == .allVisible ? 22 : width)
         control.button?.image = BrandIcon.status(mode == .collapsed ? .folded : mode == .allVisible ? .arranging : .expanded)
         control.button?.imagePosition = .imageOnly
         control.button?.imageScaling = .scaleNone
         control.button?.title = ""
         updateActionLabel()
     }
+
     var primaryAction: PrimaryAction = .fold { didSet { updateActionLabel() } }
     private func updateActionLabel() {
         let action = primaryAction == .palette ? "打开图标面板" : mode == .collapsed ? "展开图标" : "折叠图标"
@@ -89,12 +116,24 @@ final class StatusLayout {
         control.menu = nil
     }
     func cleanup() {
-        if let permanent { bar.removeStatusItem(permanent) }
+        for item in [permanent, permanentPad, divider, dividerPad, control].compactMap({ $0 }) { bar.removeStatusItem(item) }
         permanent = nil
-        bar.removeStatusItem(divider); bar.removeStatusItem(control)
+        permanentPad = nil
+        dividerPad = nil
     }
-    var dividerRect: CGRect? { divider.button?.window.map { Self.quartzRect($0.frame) } }
-    var permanentRect: CGRect? { permanent?.button?.window.map { Self.quartzRect($0.frame) } }
+
+    // A parked divider can retain its previous origin. Its right-hand pad is the
+    // boundary that still abuts the visible icons when the divider is occluded.
+    private func boundary(_ item: NSStatusItem?, pad: NSStatusItem?, blocked: Bool) -> CGRect? {
+        guard let rect = item?.button?.window?.frame else { return nil }
+        guard let pad else { return Self.quartzRect(rect) }
+        guard let edge = pad.button?.window?.frame else { return nil }
+        if blocked { return Self.quartzRect(edge) }
+        guard abs(edge.minX - rect.maxX) < 3 else { return nil }
+        return Self.quartzRect(rect.union(edge))
+    }
+    var dividerRect: CGRect? { boundary(divider, pad: dividerPad, blocked: mode == .collapsed) }
+    var permanentRect: CGRect? { boundary(permanent, pad: permanentPad, blocked: mode != .allVisible) }
     static func quartzRect(_ rect: CGRect) -> CGRect {
         let top = NSScreen.screens.first?.frame.maxY ?? 0
         return CGRect(x: rect.minX, y: top - rect.maxY, width: rect.width, height: rect.height)
@@ -103,16 +142,4 @@ final class StatusLayout {
 private final class StatusActions: NSObject {
     var action: (() -> Void)?
     @objc func clicked(_ sender: Any?) { action?() }
-}
-private final class HoverView: NSView {
-    var onHover: (() -> Void)?
-    private var area: NSTrackingArea?
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-    override func updateTrackingAreas() {
-        if let area { removeTrackingArea(area) }
-        let next = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
-        addTrackingArea(next); area = next
-        super.updateTrackingAreas()
-    }
-    override func mouseEntered(with event: NSEvent) { onHover?() }
 }

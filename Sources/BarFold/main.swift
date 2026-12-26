@@ -16,7 +16,7 @@ import BarFoldCore
             config = URL(fileURLWithPath: arguments[index + 1])
         } else {
             let bundleID = Bundle.main.bundleIdentifier ?? "cn.aichanning.BarFold"
-            if bundleID == "cn.aichanning.BarFold.Smoke" || bundleID == "cn.aichanning.BarFold.Review" {
+            if isSmoke || bundleID == "cn.aichanning.BarFold.Smoke" || bundleID == "cn.aichanning.BarFold.Review" {
                 // Reopening a QA bundle without arguments must never load the production configuration.
                 config = FileManager.default.temporaryDirectory.appendingPathComponent("BarFold-QA/\(bundleID)/config.json")
             } else {
@@ -28,6 +28,7 @@ import BarFoldCore
         let actions = NSMenu(); rootItem.submenu = actions
         let quit = NSMenuItem(title: "退出 BarFold", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp; actions.addItem(quit); NSApp.mainMenu = appMenu
+        if isSmoke { NativeSmoke.seedPositions() }
         let model = AppModel(configURL: config, testMode: isSmoke); self.model = model
         if isSmoke {
             let report: String

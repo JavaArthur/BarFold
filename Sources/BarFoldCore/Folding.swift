@@ -40,6 +40,7 @@ public struct Preferences: Codable, Equatable {
     public var launchCollapsed = false
     public var alwaysHiddenEnabled = false
     public var hoverToExpand = false
+    public var hoverDelay: Double = 0.4
     public var thumbnailsEnabled = false
     public var shortcutEnabled = true
     public var shortcutKeyCode: UInt32 = 11 // B
@@ -53,7 +54,7 @@ public struct Preferences: Codable, Equatable {
     private enum CodingKeys: String, CodingKey {
         case version, autoCollapseSeconds, launchCollapsed, alwaysHiddenEnabled, hoverToExpand, thumbnailsEnabled
         case shortcutEnabled, shortcutKeyCode, shortcutModifiers, setupCompleted
-        case primaryAction, palettePinned, paletteAutoRefresh, shortcutDisplayKey
+        case hoverDelay, primaryAction, palettePinned, paletteAutoRefresh, shortcutDisplayKey
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -68,6 +69,7 @@ public struct Preferences: Codable, Equatable {
         shortcutModifiers = try c.decode(UInt32.self, forKey: .shortcutModifiers)
         setupCompleted = try c.decode(Bool.self, forKey: .setupCompleted)
         // Additive v1 migration: preserve old behavior and default only newly introduced fields.
+        hoverDelay = try c.decodeIfPresent(Double.self, forKey: .hoverDelay) ?? 0.4
         primaryAction = try c.decodeIfPresent(PrimaryAction.self, forKey: .primaryAction) ?? .fold
         palettePinned = try c.decodeIfPresent(Bool.self, forKey: .palettePinned) ?? false
         paletteAutoRefresh = try c.decodeIfPresent(Bool.self, forKey: .paletteAutoRefresh) ?? true
@@ -76,7 +78,7 @@ public struct Preferences: Codable, Equatable {
     public func validated() throws -> Preferences {
         guard version == 1 else { throw ConfigurationError.unsupportedVersion }
         guard autoCollapseSeconds.isFinite, (0...300).contains(autoCollapseSeconds),
-              shortcutKeyCode <= 127,
+              (0.15...2).contains(hoverDelay), shortcutKeyCode <= 127,
               (shortcutDisplayKey?.count ?? 0) <= 16,
               !shortcutEnabled || ShortcutPolicy.isValid(key: shortcutKeyCode, modifiers: shortcutModifiers) else {
             throw ConfigurationError.invalidValues

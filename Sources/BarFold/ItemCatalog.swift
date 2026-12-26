@@ -4,15 +4,57 @@ import ApplicationServices
 import BarFoldCore
 
 struct MenuItem: Identifiable {
-    var id: CGWindowID
-    var pid: pid_t
+    let id: String
+    let pid: pid_t
     var title: String
-    var appName: String
-    var rect: CGRect
-    var section: ItemSection
+    let appName: String
+    let rect: CGRect
+    let section: ItemSection
     var image: NSImage?
     var isScreenshot = false
     var axElement: AXUIElement?
+    var window: StatusWindow?
+}
+
+// Control Center can host another application's icon. Keep its window identity
+// separate from the PID of the AX element that owns the action.
+struct StatusWindow {
+    let id: CGWindowID
+    let pid: pid_t
+    let rect: CGRect
+    let title: String
+
+    init?(_ info: [String: Any]) {
+        guard info[kCGWindowLayer as String] as? Int == Int(CGWindowLevelForKey(.statusWindow)),
+              info[kCGWindowIsOnscreen as String] as? Bool == true,
+              let id = info[kCGWindowNumber as String] as? CGWindowID,
+              let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid > 0,
+              pid != ProcessInfo.processInfo.processIdentifier,
+              let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+              let rect = CGRect(dictionaryRepresentation: bounds) else { return nil }
+        let title = info[kCGWindowName as String] as? String ?? ""
+        guard !title.contains("StatusItemClone"), !title.contains("Status Item Clone") else { return nil }
+        self.id = id
+        self.pid = pid
+        self.rect = rect
+        self.title = title
+    }
+
+    func currentRect(verifyPointer: Bool = false) -> CGRect? {
+        guard let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
+              let current = info.compactMap(StatusWindow.init).first(where: { $0.id == id && $0.pid == pid })
+        else { return nil }
+        if verifyPointer {
+            let center = CGPoint(x: current.rect.midX, y: current.rect.midY)
+            guard let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements], id) as? [[String: Any]],
+                  !above.contains(where: { value in
+                      guard let bounds = value[kCGWindowBounds as String] as? NSDictionary,
+                            let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
+                      return frame.contains(center)
+                  }) else { return nil }
+        }
+        return current.rect
+    }
 }
 
 final class ItemCatalog {
@@ -24,96 +66,92 @@ final class ItemCatalog {
     }
     static func requestScreenRecording() { _ = CGRequestScreenCaptureAccess() }
 
-    func discover(divider: CGRect, always: CGRect?) -> [MenuItem] {
-        let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-        let own = ProcessInfo.processInfo.processIdentifier
-        var results: [MenuItem] = []
-        for value in list {
-            guard let layer = value[kCGWindowLayer as String] as? Int, layer == 25,
-                  let id = value[kCGWindowNumber as String] as? UInt32,
-                  let pid = value[kCGWindowOwnerPID as String] as? Int32, pid != own,
-                  let dictionary = value[kCGWindowBounds as String] as? NSDictionary,
-                  let rect = CGRect(dictionaryRepresentation: dictionary),
-                  rect.width >= 4, rect.width <= 200, rect.height >= 8, rect.height <= 80,
-                  abs(rect.midY - divider.midY) < 12 else { continue }
-            let app = NSRunningApplication(processIdentifier: pid)
-            let name = app?.localizedName ?? value[kCGWindowOwnerName as String] as? String ?? "未知应用"
-            let title = value[kCGWindowName as String] as? String ?? ""
-            if title.contains("StatusItemClone") || title.contains("Status Item Clone") { continue }
-            results.append(MenuItem(id: id, pid: pid, title: title.isEmpty ? name : title, appName: name, rect: rect,
-                                    section: MenuGeometry.section(item: rect, divider: divider, alwaysDivider: always), image: app?.icon))
+    // Nonisolated async work keeps blocking AX messages off the AppKit run loop.
+    func discover(divider: CGRect, always: CGRect?, includeAlwaysHidden: Bool) async -> [MenuItem] {
+        let screens = await MainActor.run { NSScreen.screens.map { StatusLayout.quartzRect($0.frame) } }
+        guard let screen = screens.first(where: { $0.contains(CGPoint(x: divider.maxX - 1, y: divider.midY)) }) else { return [] }
+
+        func section(of rect: CGRect) -> ItemSection? {
+            CatalogPolicy.section(of: rect, divider: divider, alwaysDivider: always, screen: screen,
+                                  includeAlwaysHidden: includeAlwaysHidden)
         }
-        if Self.accessibilityPermission { enrichWithAccessibility(&results) }
+
+        var results: [MenuItem] = []
+        var hosts = Set<pid_t>()
+        if Self.accessibilityPermission {
+            let own = ProcessInfo.processInfo.processIdentifier
+            for app in NSWorkspace.shared.runningApplications {
+                if Task.isCancelled { return [] }
+                let pid = app.processIdentifier
+                guard pid > 0, pid != own else { continue }
+                if app.bundleIdentifier == "com.apple.controlcenter" { hosts.insert(pid) }
+                let name = app.localizedName ?? "未知应用"
+                for element in StatusAccessibility.extras(pid: pid) {
+                    if Task.isCancelled { return [] }
+                    guard StatusAccessibility.pid(of: element) == pid,
+                          let rect = StatusAccessibility.rect(of: element),
+                          let section = section(of: rect) else { continue }
+                    // Hidden elements sometimes retain their last on-screen frame.
+                    if !includeAlwaysHidden, always != nil, !StatusAccessibility.hit(element, at: rect) { continue }
+                    let id = StatusAccessibility.identity(of: element, pid: pid)
+                    results.append(MenuItem(id: id, pid: pid, title: StatusAccessibility.title(of: element) ?? name,
+                                            appName: name, rect: rect, section: section, image: app.icon, axElement: element))
+                }
+            }
+            let indices = CatalogPolicy.preferredIndices(results.map { ($0.id, $0.rect, hosts.contains($0.pid)) })
+            results = indices.map { results[$0] }
+        }
+
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        for info in list {
+            if Task.isCancelled { return [] }
+            guard let window = StatusWindow(info), let section = section(of: window.rect) else { continue }
+            let app = NSRunningApplication(processIdentifier: window.pid)
+            if app?.bundleIdentifier == "com.apple.controlcenter" { hosts.insert(window.pid) }
+            let matches = results.indices.filter { CatalogPolicy.samePosition(results[$0].rect, window.rect) }
+            if let index = matches.first(where: { results[$0].pid == window.pid }) {
+                results[index].window = window
+                continue
+            }
+            if hosts.contains(window.pid), matches.count == 1, let index = matches.first {
+                if results[index].window == nil { results[index].window = window }
+                continue
+            }
+            let name = app?.localizedName ?? info[kCGWindowOwnerName as String] as? String ?? "未知应用"
+            results.append(MenuItem(id: "window:\(window.pid):\(window.id)", pid: window.pid,
+                                    title: window.title.isEmpty ? name : window.title, appName: name,
+                                    rect: window.rect, section: section, image: app?.icon, window: window))
+        }
+
         results.sort { $0.rect.minX < $1.rect.minX }
         var unknown = 0
-        for index in results.indices where results[index].axElement == nil {
-            if NSRunningApplication(processIdentifier: results[index].pid)?.bundleIdentifier == "com.apple.controlcenter" &&
-                (results[index].title == results[index].appName || results[index].title.isEmpty) {
-                unknown += 1; results[index].title = "待识别图标 \(unknown)"
-            }
+        for index in results.indices where hosts.contains(results[index].pid) && results[index].title == results[index].appName {
+            unknown += 1
+            results[index].title = "待识别图标 \(unknown)"
         }
         return results
     }
 
-    private func enrichWithAccessibility(_ items: inout [MenuItem]) {
-        for app in NSWorkspace.shared.runningApplications where app.processIdentifier != ProcessInfo.processInfo.processIdentifier {
-            let process = AXUIElementCreateApplication(app.processIdentifier)
-            AXUIElementSetMessagingTimeout(process, 0.08)
-            var menu: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(process, kAXExtrasMenuBarAttribute as CFString, &menu) == .success,
-                  let menu, CFGetTypeID(menu) == AXUIElementGetTypeID() else { continue }
-            let menuElement = unsafeBitCast(menu, to: AXUIElement.self)
-            var children: CFTypeRef?
-            guard AXUIElementCopyAttributeValue(menuElement, kAXChildrenAttribute as CFString, &children) == .success,
-                  let elements = children as? [AXUIElement] else { continue }
-            for element in elements {
-                AXUIElementSetMessagingTimeout(element, 0.08)
-                guard let rect = Self.rect(of: element) else { continue }
-                guard let index = items.indices.first(where: {
-                    abs(items[$0].rect.midX - rect.midX) < 3 && abs(items[$0].rect.midY - rect.midY) < 3
-                }) else { continue }
-                items[index].axElement = element
-                items[index].appName = app.localizedName ?? items[index].appName
-                var text: CFTypeRef?
-                for attribute in [kAXTitleAttribute, kAXDescriptionAttribute] {
-                    if AXUIElementCopyAttributeValue(element, attribute as CFString, &text) == .success,
-                       let name = text as? String, !name.isEmpty { items[index].title = name; break }
-                }
-            }
-        }
-    }
-    static func rect(of element: AXUIElement) -> CGRect? {
-        var position: CFTypeRef?, size: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &position) == .success,
-              AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &size) == .success,
-              let position, let size, CFGetTypeID(position) == AXValueGetTypeID(), CFGetTypeID(size) == AXValueGetTypeID() else { return nil }
-        var point = CGPoint.zero; var dimensions = CGSize.zero
-        guard AXValueGetValue(unsafeBitCast(position, to: AXValue.self), .cgPoint, &point),
-              AXValueGetValue(unsafeBitCast(size, to: AXValue.self), .cgSize, &dimensions) else { return nil }
-        return CGRect(origin: point, size: dimensions)
-    }
-    static func currentRect(id: CGWindowID, pid: pid_t) -> CGRect? {
-        guard let list = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
-              let window = list.first(where: { ($0[kCGWindowNumber as String] as? UInt32) == id && ($0[kCGWindowOwnerPID as String] as? Int32) == pid }),
-              let value = window[kCGWindowBounds as String] as? NSDictionary else { return nil }
-        return CGRect(dictionaryRepresentation: value)
-    }
-    func thumbnails(for items: [MenuItem]) async -> [CGWindowID: NSImage] {
-        guard Self.screenPermission else { return [:] }
+    func thumbnails(for items: [MenuItem]) async -> [String: NSImage] {
+        guard items.contains(where: { $0.window != nil }), Self.screenPermission, !Task.isCancelled else { return [:] }
         do {
-            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: false)
-            let requested = Set(items.map(\.id)); var images: [CGWindowID: NSImage] = [:]
-            for window in content.windows where requested.contains(window.windowID) {
+            let content = try await SCShareableContent.excludingDesktopWindows(true, onScreenWindowsOnly: true)
+            var images: [String: NSImage] = [:]
+            for window in content.windows {
+                if Task.isCancelled { return [:] }
+                guard let item = items.first(where: { $0.window?.id == window.windowID }),
+                      let source = item.window, window.owningApplication?.processID == source.pid,
+                      window.windowLayer == Int(CGWindowLevelForKey(.statusWindow)), window.isOnScreen,
+                      window.frame == source.rect, source.currentRect() == source.rect else { continue }
                 let filter = SCContentFilter(desktopIndependentWindow: window)
                 let config = SCStreamConfiguration()
-                config.width = max(1, min(400, Int(window.frame.width * 2)))
-                config.height = max(1, min(160, Int(window.frame.height * 2)))
+                config.width = Int(window.frame.width * 2)
+                config.height = Int(window.frame.height * 2)
                 config.showsCursor = false
                 config.ignoreShadowsSingleWindow = true
                 if let cgImage = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) {
-                    images[window.windowID] = NSImage(cgImage: cgImage, size: window.frame.size)
+                    images[item.id] = NSImage(cgImage: cgImage, size: window.frame.size)
                 }
-                if Task.isCancelled { break }
             }
             return images
         } catch { return [:] }

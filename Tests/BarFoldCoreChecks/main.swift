@@ -30,10 +30,48 @@ check("toggle from arrange collapses; next toggle keeps always-hidden section cl
     guard state.mode == .collapsed else { return false }
     state.toggle(); return state.mode == .expanded
 }
+check("hover expands once after the configured dwell time") {
+    var hover = HoverIntent()
+    return !hover.sample(inside: true, blocked: false, now: 0, delay: 0.75) &&
+        !hover.sample(inside: true, blocked: false, now: 0.74, delay: 0.75) &&
+        hover.sample(inside: true, blocked: false, now: 0.75, delay: 0.75) &&
+        !hover.sample(inside: true, blocked: false, now: 2, delay: 0.75)
+}
+check("leaving or cancelling a partial hover discards elapsed time") {
+    var hover = HoverIntent()
+    _ = hover.sample(inside: true, blocked: false, now: 0, delay: 0.5)
+    _ = hover.sample(inside: false, blocked: false, now: 0.3, delay: 0.5)
+    guard !hover.sample(inside: true, blocked: false, now: 1, delay: 0.5) else { return false }
+    hover.cancel()
+    return !hover.sample(inside: true, blocked: false, now: 2, delay: 0.5) &&
+        hover.sample(inside: true, blocked: false, now: 2.5, delay: 0.5)
+}
+check("manual fold and dragging both suppress hover until the pointer exits") {
+    for dragging in [true, false] {
+        var hover = HoverIntent()
+        _ = hover.sample(inside: true, blocked: false, now: 0, delay: 0.5)
+        if dragging {
+            guard !hover.sample(inside: true, blocked: true, now: 1, delay: 0.5) else { return false }
+        } else { hover.cancel(untilExit: true) }
+        guard !hover.sample(inside: true, blocked: false, now: 2, delay: 0.5),
+              !hover.sample(inside: true, blocked: false, now: 3, delay: 0.5),
+              !hover.sample(inside: false, blocked: false, now: 4, delay: 0.5),
+              !hover.sample(inside: true, blocked: false, now: 5, delay: 0.5),
+              hover.sample(inside: true, blocked: false, now: 5.5, delay: 0.5) else { return false }
+    }
+    return true
+}
 check("blocker spans large multi-display desktops") { MenuGeometry.blockerLength(screenWidths: [6016, 3840]) > 9856 }
 check("invalid screen dimensions do not poison layout") { MenuGeometry.blockerLength(screenWidths: [.nan, .infinity, -1, 1920]) == 5000 }
+check("macOS 27 split blockers fit with padding and together occupy most of the display") {
+    [1024.0, 1512, 1921, 3840, 6016].allSatisfy { width in
+        let length = MenuGeometry.splitBlockerLength(screenWidth: width)
+        return length + 24 < width / 2 && 2 * length > width * 0.93
+    }
+}
 let divider = CGRect(x: 800, y: 0, width: 22, height: 24)
 let permanent = CGRect(x: 500, y: 0, width: 22, height: 24)
+let screen = CGRect(x: 0, y: 0, width: 1920, height: 1080)
 check("three groups follow spatial boundaries") {
     MenuGeometry.section(item: CGRect(x: 900, y: 0, width: 24, height: 24), divider: divider, alwaysDivider: permanent) == .visible &&
     MenuGeometry.section(item: CGRect(x: 600, y: 0, width: 24, height: 24), divider: divider, alwaysDivider: permanent) == .hidden &&
@@ -44,10 +82,76 @@ check("collapsed separator uses its right edge, not oversized midpoint") {
     return MenuGeometry.section(item: CGRect(x: -100, y: 0, width: 24, height: 24), divider: wide, alwaysDivider: nil) == .hidden
 }
 check("off-screen and oversized windows are not click targets") {
-    let screen = CGRect(x: 0, y: 0, width: 1920, height: 1080)
     return !MenuGeometry.validTarget(CGRect(x: -5000, y: 0, width: 24, height: 24), on: [screen]) &&
     !MenuGeometry.validTarget(CGRect(x: 0, y: 0, width: 5000, height: 24), on: [screen]) &&
     MenuGeometry.validTarget(CGRect(x: 1800, y: 0, width: 24, height: 24), on: [screen])
+}
+check("palette scopes keep always-hidden icons exclusive to arrangement") {
+    func sections(_ scope: PaletteScope, arranging: Bool) -> [ItemSection] {
+        ItemSection.allCases.filter { scope.includes($0, arranging: arranging) }
+    }
+    return sections(.all, arranging: false) == [.visible, .hidden] &&
+        sections(.alwaysHidden, arranging: false).isEmpty &&
+        sections(.all, arranging: true) == ItemSection.allCases &&
+        sections(.alwaysHidden, arranging: true) == [.alwaysHidden] &&
+        sections(.hidden, arranging: true) == [.hidden] &&
+        sections(.visible, arranging: false) == [.visible]
+}
+check("multi-word search matches across application and title in any order") {
+    func matches(_ query: String) -> Bool {
+        PaletteScope.matches(query, title: "同步进度", appName: "Cloud Drive")
+    }
+    return matches("  drive\t同步  ") && matches("同步 CLOUD") && matches("  ") && !matches("drive 蓝牙")
+}
+check("catalog hides permanent items until arrangement and excludes occluded centers") {
+    func section(_ rect: CGRect, arranging: Bool = false) -> ItemSection? {
+        CatalogPolicy.section(of: rect, divider: divider, alwaysDivider: permanent,
+                              screen: screen, includeAlwaysHidden: arranging)
+    }
+    let hidden = CGRect(x: 400, y: 0, width: 24, height: 24)
+    return section(hidden) == nil && section(hidden, arranging: true) == .alwaysHidden &&
+        section(hidden.offsetBy(dx: 200, dy: 0)) == .hidden && section(hidden.offsetBy(dx: 500, dy: 0)) == .visible &&
+        section(divider, arranging: true) == nil && section(permanent, arranging: true) == nil
+}
+check("catalog rejects clipped icons, another menu bar and reversed dividers") {
+    func section(_ x: CGFloat, y: CGFloat = 0, always: CGRect? = nil) -> ItemSection? {
+        CatalogPolicy.section(of: CGRect(x: x, y: y, width: 24, height: 24), divider: divider,
+                              alwaysDivider: always, screen: screen, includeAlwaysHidden: true)
+    }
+    return section(-2) == nil && section(1900) == nil && section(100, y: 48) == nil &&
+        section(100, always: divider.offsetBy(dx: 100, dy: 0)) == nil && section(100) == .hidden
+}
+check("catalog keeps distinct native items and unmatched hosts while removing duplicates and matching proxies") {
+    let icon = CGRect(x: 600, y: 0, width: 24, height: 24)
+    let candidates: [(id: String, rect: CGRect, isHost: Bool)] = [
+        ("host:1", icon.offsetBy(dx: 2, dy: 1), true),
+        ("app:1", icon, false),
+        ("app:1", icon, false),
+        ("app:2", icon.offsetBy(dx: 24, dy: 0), false),
+        ("host:2", icon.offsetBy(dx: 0, dy: 24), true)
+    ]
+    return CatalogPolicy.preferredIndices(candidates) == [1, 3, 4] &&
+        CatalogPolicy.preferredIndices(Array(candidates.reversed())) == [0, 1, 2]
+}
+check("drop points lie across the requested boundaries even for narrow or empty hidden sections") {
+    func point(_ section: ItemSection, always: CGRect? = permanent) -> CGPoint? {
+        MenuGeometry.dropPoint(for: section, divider: divider, alwaysDivider: always, screen: screen)
+    }
+    let adjacent = permanent.offsetBy(dx: divider.minX - permanent.maxX, dy: 0)
+    return point(.visible) == CGPoint(x: 825, y: 12) && point(.alwaysHidden) == CGPoint(x: 497, y: 12) &&
+        point(.hidden, always: nil) == CGPoint(x: 797, y: 12) &&
+        point(.hidden, always: adjacent) == CGPoint(x: 800, y: 12) &&
+        point(.hidden, always: adjacent.offsetBy(dx: -2, dy: 0)) == CGPoint(x: 799, y: 12)
+}
+check("drops reject missing, reversed or misaligned dividers and off-screen destinations") {
+    func point(_ section: ItemSection, at line: CGRect = divider, always: CGRect? = nil) -> CGPoint? {
+        MenuGeometry.dropPoint(for: section, divider: line, alwaysDivider: always, screen: screen)
+    }
+    return point(.alwaysHidden) == nil && point(.hidden, at: permanent, always: divider) == nil &&
+        point(.hidden, always: permanent.offsetBy(dx: 0, dy: 8)) == nil &&
+        point(.visible, at: divider.offsetBy(dx: 1098, dy: 0)) == nil &&
+        point(.hidden, at: divider.offsetBy(dx: -800, dy: 0)) == nil &&
+        point(.visible, at: divider.offsetBy(dx: -802, dy: 0)) == nil
 }
 let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
@@ -82,16 +186,31 @@ check("unsafe shortcut and invalid timeout rejected") {
 }
 check("v0.1 configuration migrates without changing existing choices") {
     var old = Preferences(); old.autoCollapseSeconds = 15; old.alwaysHiddenEnabled = true; old.shortcutKeyCode = 46
+    old.hoverToExpand = true
     var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as! [String: Any]
-    for key in ["primaryAction", "palettePinned", "paletteAutoRefresh", "shortcutDisplayKey"] { object.removeValue(forKey: key) }
+    for key in ["primaryAction", "palettePinned", "paletteAutoRefresh", "shortcutDisplayKey", "hoverDelay"] { object.removeValue(forKey: key) }
     let migrated = try JSONDecoder().decode(Preferences.self, from: JSONSerialization.data(withJSONObject: object))
-    return migrated == old && migrated.primaryAction == .fold && migrated.paletteAutoRefresh && !migrated.palettePinned
+    return migrated == old && migrated.hoverDelay == 0.4 &&
+        migrated.primaryAction == .fold && migrated.paletteAutoRefresh && !migrated.palettePinned
 }
 check("new options and custom shortcut persist together") {
     var value = Preferences(); value.primaryAction = .palette; value.palettePinned = true; value.paletteAutoRefresh = false
+    value.hoverToExpand = true; value.hoverDelay = 0.75
     value.shortcutKeyCode = 40; value.shortcutModifiers = 0x1200; value.shortcutDisplayKey = "K"
     let store = PreferencesStore(url: temp.appendingPathComponent("new.json")); try store.save(value)
     return try store.load() == value
+}
+check("hover delay accepts both endpoints and rejects unsafe or non-finite values") {
+    var value = Preferences()
+    for delay in [0.15, 2.0] {
+        value.hoverDelay = delay
+        _ = try value.validated()
+    }
+    for delay in [0.149, 2.01, .nan, .infinity] {
+        value.hoverDelay = delay
+        do { _ = try value.validated(); return false } catch ConfigurationError.invalidValues {}
+    }
+    return true
 }
 check("missing legacy fields still reject malformed configuration") {
     var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(Preferences())) as! [String: Any]

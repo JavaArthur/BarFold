@@ -8,11 +8,18 @@ import BarFoldDesign
     var fixtures: [NSStatusItem] = []
     var checks: [[String: Any]] = []
     init(model: AppModel, reportURL: URL) { self.model = model; self.reportURL = reportURL }
+    static func seedPositions() {
+        let names = ["Control", "DividerPad", "Divider", "Fixture", "AlwaysPad", "Always", "Deep"]
+        for (index, name) in names.enumerated() {
+            let controlPosition = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27 ? 1 : 0
+            UserDefaults.standard.set(index == 0 ? controlPosition : index + 1000, forKey: "NSStatusItem Preferred Position BarFold.Smoke.Split.\(name)")
+        }
+    }
+
     func run() {
         Task { @MainActor in
-            UserDefaults.standard.set(2, forKey: "NSStatusItem Preferred Position BarFold.Smoke.Fixture")
             let item = NSStatusBar.system.statusItem(withLength: 60)
-            item.autosaveName = "BarFold.Smoke.Fixture"
+            item.autosaveName = "BarFold.Smoke.Split.Fixture"
             item.button?.title = "BF.TEST"
             fixtures.append(item)
             model.setMode(.allVisible)
@@ -21,26 +28,50 @@ import BarFoldDesign
             record("control stays on screen while expanded", controlVisible)
             let expanded = item.button?.window?.frame ?? .zero
             let dividerExpanded = model.layout.divider.button?.window?.frame ?? .zero
-            record("expanded fixture is actually on screen", NSScreen.screens.contains { $0.frame.contains(CGPoint(x: expanded.midX, y: expanded.midY)) })
+            record("expanded fixture is actually on screen", visible(item))
+            record("control and divider are correctly ordered", (model.layout.dividerRect?.maxX ?? .infinity) <= (model.layout.control.button?.window?.frame.minX ?? 0))
             model.setMode(.collapsed)
             await settle()
             record("control stays on screen while collapsed", controlVisible)
             let collapsed = item.button?.window?.frame ?? .zero
             let dividerCollapsed = model.layout.divider.button?.window?.frame ?? .zero
-            record("native divider window expands", dividerCollapsed.width > dividerExpanded.width + 1000)
-            record("native fixture moves left or becomes invisible", collapsed.minX < expanded.minX - 1000 || item.button?.window?.isVisible == false)
+            record("native divider window expands", dividerCollapsed.width > dividerExpanded.width + 100)
+            record("native fixture is actually hidden", !visible(item))
             model.setMode(.expanded)
             await settle()
             let restored = item.button?.window?.frame ?? .zero
-            record("native fixture returns after expansion", abs(restored.minX - expanded.minX) < 3)
-            model.layout.enablePermanent(true)
+            let dividerRestored = model.layout.divider.button?.window?.frame ?? .zero
+            // A clock or another live status item may change width during the test.
+            record("native fixture returns to the same position relative to divider",
+                   visible(item) && abs((restored.maxX - dividerRestored.minX) - (expanded.maxX - dividerExpanded.minX)) < 3)
+            model.updatePreferences { $0.alwaysHiddenEnabled = true }
+            model.setMode(.allVisible)
+            let deep = NSStatusBar.system.statusItem(withLength: 38)
+            deep.autosaveName = "BarFold.Smoke.Split.Deep"
+            deep.button?.title = "BF.2"
+            fixtures.append(deep)
+            await settle()
+            record("both fixtures visible while arranging", visible(deep) && visible(item))
+            record("fixtures straddle the permanent divider",
+                   (deep.button?.window?.frame.maxX ?? .infinity) <= (model.layout.permanentRect?.minX ?? 0) &&
+                   (model.layout.permanentRect?.maxX ?? .infinity) <= (item.button?.window?.frame.minX ?? 0))
             model.setMode(.expanded); await settle()
-            record("always-hidden blocker active", (model.layout.permanent?.length ?? 0) >= 5000)
+            record("ordinary expansion shows only the regular fixture", visible(item) && !visible(deep))
+            model.setMode(.collapsed); await settle()
+            record("both sections fold without losing control", !visible(item) && !visible(deep) && controlVisible)
             model.setMode(.allVisible); await settle()
             record("arrange reveals both sections", model.layout.divider.length == 22 && model.layout.permanent?.length == 22)
-            model.layout.enablePermanent(false)
+            record("arrange restores both native fixtures", visible(item) && visible(deep))
+            model.updatePreferences { $0.alwaysHiddenEnabled = false }
             record("disabled permanent divider removed", model.layout.permanent == nil)
+            model.updatePreferences {
+                $0.hoverToExpand = true
+                $0.autoCollapseSeconds = 1
+                $0.launchCollapsed = true
+            }
+            model.setMode(.collapsed)
             model.showSettings(); await settle()
+            record("settings pause hover and rehide", !model.hoverMonitorActive && !model.collapseTimerActive && model.mode == .collapsed)
             record("settings window opens", NSApp.windows.contains { $0.title == "BarFold · 设置" && $0.isVisible })
             let permissionBefore = ItemCatalog.accessibilityPermission
             model.showPalette(arrange: true); await settle()
@@ -59,14 +90,60 @@ import BarFoldDesign
             model.updatePreferences { $0.paletteAutoRefresh = true }
             model.closePalette(); await settle()
             record("closing palette stops refresh and releases images", !model.paletteVisible && !model.paletteRefreshActive && model.items.isEmpty)
-            model.updatePreferences { $0.primaryAction = .palette }
+            model.setMode(.expanded)
+            model.showPalette(arrange: true)
+            model.finishSetup()
+            record("finish setup folds even with arrangement open", !model.paletteVisible && model.mode == .collapsed)
+            await settle()
+            record("setup closes settings and arms hover", model.mode == .collapsed && model.hoverMonitorActive && model.preferences.setupCompleted)
+            if let frame = model.layout.control.button?.window?.frame {
+                let center = CGPoint(x: frame.midX, y: frame.midY)
+                let outside = CGPoint(x: frame.minX - 10, y: frame.minY)
+                model.sampleHover(at: outside, now: 0, dragging: false)
+                model.sampleHover(at: center, now: 1, dragging: false)
+                model.sampleHover(at: outside, now: 1.2, dragging: false)
+                model.sampleHover(at: center, now: 2, dragging: false)
+                record("a cancelled hover does not reopen", model.mode == .collapsed)
+                model.sampleHover(at: center, now: 2.5, dragging: false)
+                record("hover expands and arms real rehide timer", model.mode == .expanded && !model.hoverMonitorActive && model.collapseTimerActive)
+                try? await Task.sleep(nanoseconds: 1_600_000_000)
+                record("timer re-hides native icons and rearms hover", model.mode == .collapsed && !visible(item) && model.hoverMonitorActive)
+            }
+            model.updatePreferences { $0.primaryAction = .palette; $0.autoCollapseSeconds = 0 }
+            model.setMode(.collapsed)
             model.performPrimaryAction(); await settle()
             record("primary palette action opens native panel", model.paletteVisible)
+            record("temporary palette pauses both timers", model.mode == .expanded && !model.collapseTimerActive && !model.hoverMonitorActive)
+            let panel = NSApp.windows.first { $0.title == "BarFold · 图标面板" }
+            let editor = panel?.firstResponder as? NSTextView
+            record("panel opens with the search field editor focused", editor?.isFieldEditor == true)
+            model.toggleArrangement(); await settle()
+            record("arrangement can be entered without closing the panel", model.isArranging && model.paletteVisible)
+            model.items = [MenuItem(id: "smoke-always", pid: 0, title: "Test", appName: "Test", rect: .zero, section: .alwaysHidden, image: nil)]
+            model.toggleArrangement()
+            record("leaving arrangement immediately releases private entries", model.items.isEmpty)
+            await settle()
+            record("leaving arrangement keeps panel and hides permanent entries", model.mode == .expanded && model.paletteVisible && !model.items.contains { $0.section == .alwaysHidden })
             model.performPrimaryAction(); await settle()
+            record("temporary viewing restores folded state with timers disabled", model.mode == .collapsed && !visible(item))
             record("second primary action closes unpinned panel", !model.paletteVisible && !model.paletteRefreshActive)
             model.updatePreferences { $0.primaryAction = .fold }
-            model.setMode(.collapsed); model.performPrimaryAction(); await settle()
+            model.setMode(.collapsed); model.layout.control.button?.performClick(nil); await settle()
             record("default primary action still expands icons", model.mode == .expanded)
+            model.showPalette(arrange: true); await settle()
+            let field = panel?.firstResponder as? NSTextView
+            field?.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+            await settle()
+            record("Escape in search closes the palette", !model.paletteVisible)
+            if model.paletteVisible { model.closePalette() }
+            record("arrange from expanded restores expanded state", model.mode == .expanded && visible(item))
+            model.setMode(.collapsed)
+            model.showPalette()
+            model.closePalette()
+            await settle()
+            record("immediate close cancels deferred discovery", !model.refreshInProgress && model.items.isEmpty && !model.paletteVisible && model.mode == .collapsed)
+            model.updatePreferences { $0.hoverToExpand = false }
+            record("turning off hover removes the monitor", !model.hoverMonitorActive)
             do {
                 let first = HotKey(), second = HotKey(), probe = HotKey()
                 let a = first.register(key: 64, modifiers: 0x1b00, enabled: true)
@@ -75,6 +152,7 @@ import BarFoldDesign
                 let preserved = !probe.register(key: 64, modifiers: 0x1b00, enabled: true)
                 record("Carbon conflict preserves prior hotkey registration", a && b && rejected && preserved)
             }
+            record("normal layout transitions emit no warning", model.message.isEmpty)
             let payload: [String: Any] = ["checks": checks, "failed": checks.filter { !($0["passed"] as? Bool ?? false) }.count,
                 "dividerExpanded": NSStringFromRect(dividerExpanded), "controlFrame": NSStringFromRect(model.layout.control.button?.window?.frame ?? .zero), "fixtureExpanded": NSStringFromRect(expanded), "fixtureCollapsed": NSStringFromRect(collapsed),
                 "fixtureRestored": NSStringFromRect(restored), "screenRecordingGranted": ItemCatalog.screenPermission,
@@ -87,9 +165,12 @@ import BarFoldDesign
             NSApp.terminate(nil)
         }
     }
-    private var controlVisible: Bool {
-        guard let window = model.layout.control.button?.window else { return false }
+    private func visible(_ item: NSStatusItem) -> Bool {
+        guard let window = item.button?.window, window.isVisible, window.occlusionState.contains(.visible) else { return false }
         return NSScreen.screens.contains { $0.frame.contains(CGPoint(x: window.frame.midX, y: window.frame.midY)) }
+    }
+    private var controlVisible: Bool {
+        visible(model.layout.control)
     }
     private func settle() async { try? await Task.sleep(nanoseconds: 500_000_000) }
     private func record(_ name: String, _ result: Bool) { checks.append(["name": name, "passed": result]) }
