@@ -17,6 +17,7 @@ import BarFoldCore
             ("后台助手", "gearshape", .alwaysHidden)
         ]
         try await verifyPoolInteractions()
+        try await verifyAssistedDrop()
         try await verifyCatalogRecovery(model)
         try PoolDragSmoke.run(report: directory)
         for small in [false, true] {
@@ -67,6 +68,7 @@ import BarFoldCore
                 model.mode = .allVisible
                 try preview("readonly", SettingsView(model: model, initialPage: .icons), settings)
                 model.postEventGranted = true
+                model.preferences.assistedPoolDrop = true
                 let previous = model.items
                 model.items = IconPoolFixtures.make()
                 try preview("icons", SettingsView(model: model, initialPage: .icons), settings)
@@ -108,7 +110,11 @@ import BarFoldCore
                                           rect: item.rect, section: .visible)
                 let moved = MenuItem(id: item.id, pid: item.pid, title: item.title, appName: item.appName,
                                      rect: item.rect, section: .visible)
-                guard item.needsNativeDrag(canPost: true) == StatusLayout.usesHostedBar,
+                let updated = AppModel.editorOrder([moved] + previous.dropFirst(), previous: previous)
+                guard updated.last?.id == moved.id, updated.first?.id == previous[1].id else {
+                    throw CocoaError(.coderInvalidValue)
+                }
+                guard item.requiresManualPlacement(canPost: true, assistedRelease: false) == StatusLayout.usesHostedBar,
                       !guide.isConfirmed(in: model.items), !guide.isConfirmed(in: [wrongOwner]),
                       !guide.isConfirmed(in: []), guide.isConfirmed(in: [moved]) else {
                     throw CocoaError(.coderInvalidValue)
@@ -126,6 +132,38 @@ import BarFoldCore
             }
         }
         print("PASS drag identity, stale sessions, removed items and confirmed placement")
+    }
+
+    private static func verifyAssistedDrop() async throws {
+        let origin = CGPoint(x: 530, y: 450)
+        let start = CGPoint(x: 1930, y: 15), end = CGPoint(x: 1429, y: 15)
+        for cutoff in [0, 1, 6, 13, 14, 15] {
+            var trace: [(MenuBarGesture.Step, CGPoint)] = []
+            var restored: [CGPoint] = []
+            var pointer = origin
+            do {
+                try await MenuBarGesture.run(from: start, to: end, origin: origin, canContinue: {
+                    $0 == pointer && trace.count < cutoff
+                }, send: { step, point in
+                    trace.append((step, point))
+                    pointer = point
+                }, restore: { restored.append($0) })
+                guard cutoff >= 14 else { throw CocoaError(.coderInvalidValue) }
+            } catch InteractionFailure.interrupted {
+                guard cutoff < 14 else { throw CocoaError(.coderInvalidValue) }
+            }
+            if cutoff == 0 {
+                guard trace.isEmpty && restored.isEmpty else { throw CocoaError(.coderInvalidValue) }
+                continue
+            }
+            guard trace.first?.0 == .down, trace.first?.1 == start,
+                  trace.last?.0 == .up, trace.last?.1 == trace.dropLast().last?.1,
+                  trace.dropFirst().dropLast().allSatisfy({ $0.0 == .drag && $0.1.y == start.y }),
+                  trace.count == min(14, cutoff + 1), cutoff < 14 || trace.last?.1 == end,
+                  restored == (cutoff == 15 ? [origin] : []) else { throw CocoaError(.coderInvalidValue) }
+        }
+        guard PoolRelease(editor: nil) == nil else { throw CocoaError(.coderInvalidValue) }
+        print("PASS in-memory drag, interrupted press/drag/release, no replay or late restore")
     }
 
     private static func verifyCatalogRecovery(_ model: AppModel) async throws {

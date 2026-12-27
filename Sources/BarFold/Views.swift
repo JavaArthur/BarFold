@@ -131,6 +131,12 @@ struct SettingsView: View {
 
     @ViewBuilder private var controls: some View {
         section {
+            if StatusLayout.usesHostedBar {
+                row("图标池单次拖放", detail: "跨区松手时短暂移动指针，完成后还原。手动操作可中断。") {
+                    toggle("图标池单次拖放", \.assistedPoolDrop)
+                }
+                Divider()
+            }
             row("点击入口", detail: "按住 ⌥ 点击始终打开图标面板") {
                 Picker("点击入口", selection: binding(\.primaryAction)) {
                     Text("展开或折叠").tag(PrimaryAction.fold)

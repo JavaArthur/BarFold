@@ -16,6 +16,7 @@ import BarFoldCore
     @Published private(set) var editorVisible = false
     @Published private(set) var settingsPage = SettingsView.Page.icons
     @Published private(set) var pendingItemID: String?
+    @Published private(set) var dropNote: String?
     @Published private(set) var placement: PlacementGuide?
     private var placementWatch: Task<Void, Never>?
     @Published private(set) var permissionCheckedAt: Date?
@@ -40,6 +41,7 @@ import BarFoldCore
     private let catalog = ItemCatalog()
     private let interaction = ItemInteraction()
     private var timer: Timer?
+    private var collapseIntent = CollapseIntent()
     private var captureTask: Task<Void, Never>?
     private(set) var refreshVersion = 0
     private var heldWindows = Set<ObjectIdentifier>()
@@ -75,7 +77,12 @@ import BarFoldCore
         }
         catch { configurationLocked = true; message = "配置文件无法读取，已保留原文件。当前以默认设置运行且不写入：\(error.localizedDescription)" }
         layout.enablePermanent(preferences.alwaysHiddenEnabled)
-        layout.onPrimary = { [weak self] in self?.performPrimaryAction() }
+        layout.onPrimary = { [weak self] in
+            guard let self else { return }
+            if self.mode == .expanded, self.preferences.primaryAction == .fold,
+               self.hoverIntent.consumeOpeningClick(now: ProcessInfo.processInfo.systemUptime) { return }
+            self.performPrimaryAction()
+        }
         layout.onPalette = { [weak self] in self?.showPalette() }
         layout.primaryAction = preferences.primaryAction
         layout.onArrange = { [weak self] in self?.toggleManualArrangement() }
@@ -137,6 +144,9 @@ import BarFoldCore
             beforePalette = nil
             closePalette()
         }
+        // Go straight from the editor to manual mode. Restoring its original
+        // folded state first makes all the icons disappear and reappear.
+        beforeEditor = nil
         settingsWindow?.close()
         setMode(.manual)
     }
@@ -217,23 +227,27 @@ import BarFoldCore
             message = "快捷键已被其他应用占用，请在设置中更换。"
         }
     }
-    private func scheduleCollapse(after delay: TimeInterval? = nil) {
+    private func scheduleCollapse() {
         timer?.invalidate()
         timer = nil
+        collapseIntent = CollapseIntent()
         guard mode != .collapsed, fold.holdCount == 0, !operationInProgress,
               pendingRestore != nil || (mode == .expanded && preferences.autoCollapseSeconds > 0) else { return }
         let ticket = fold.generation
-        let timeout = delay ?? (pendingRestore == nil ? preferences.autoCollapseSeconds : 1)
-        timer = Timer.scheduledTimer(withTimeInterval: timeout, repeats: false) { [weak self] source in
+        let timeout = pendingRestore == nil ? preferences.autoCollapseSeconds : 1
+        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] source in
             MainActor.assumeIsolated {
-                guard let self, self.timer === source, self.fold.mayAutoCollapse(ticket: ticket) else { return }
-                if self.pointerInMenuBar || NSEvent.pressedMouseButtons != 0 || self.hasOpenSystemMenu {
-                    self.scheduleCollapse(after: 1)
-                    return
+                guard let self, self.timer === source, self.fold.mayAutoCollapse(ticket: ticket) else {
+                    source.invalidate(); return
                 }
+                let blocked = self.pointerInMenuBar || NSEvent.pressedMouseButtons != 0
+                guard self.collapseIntent.sample(blocked: blocked, now: ProcessInfo.processInfo.systemUptime,
+                                                 delay: timeout) else { return }
+                if self.hasOpenSystemMenu { self.collapseIntent = CollapseIntent(); return }
                 self.setMode(self.pendingRestore ?? .collapsed)
             }
         }
+        timer?.tolerance = 0.02
     }
     private var pointerInMenuBar: Bool {
         let point = NSEvent.mouseLocation
@@ -251,9 +265,10 @@ import BarFoldCore
     private func configureHover() {
         hoverTimer?.invalidate()
         hoverTimer = nil
+        guard mode == .collapsed else { return }
         let inside = layout.control.button?.window?.frame.insetBy(dx: 0, dy: -1).contains(NSEvent.mouseLocation) == true
         hoverIntent.cancel(untilExit: inside)
-        guard preferences.hoverToExpand, mode == .collapsed, fold.holdCount == 0 else { return }
+        guard preferences.hoverToExpand, fold.holdCount == 0 else { return }
         hoverTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.sampleHover(at: NSEvent.mouseLocation, now: ProcessInfo.processInfo.systemUptime,
@@ -355,9 +370,9 @@ import BarFoldCore
         guard !operationInProgress else { return }
         settingsPage = page
         if page == .icons {
-            if paletteVisible { closePalette() }
             guard !editorVisible else { return }
-            beforeEditor = pendingRestore ?? mode.afterClosingPalette
+            beforeEditor = beforePalette ?? pendingRestore ?? mode.afterClosingPalette
+            if paletteVisible { beforePalette = nil; closePalette() }
             editorVisible = true
             setMode(.allVisible)
             reloadAfterLayout()
@@ -371,6 +386,7 @@ import BarFoldCore
         guard editorVisible else { return }
         cancelPlacement()
         editorVisible = false
+        dropNote = nil
         cancelDiscovery()
         layoutUnavailable = false
         items.removeAll()
@@ -389,7 +405,6 @@ import BarFoldCore
         if let window = settingsWindow {
             hold(window)
             readPermissions()
-            if page == .icons && paletteVisible { closePalette() }
             window.makeKeyAndOrderFront(nil)
             selectSettingsPage(page)
             NSApp.activate(ignoringOtherApps: true)
@@ -397,8 +412,8 @@ import BarFoldCore
     }
     func showPalette(arrange: Bool = false) {
         guard !operationInProgress else { return }
-        if editorVisible { settingsWindow?.close() }
-        if !paletteVisible { beforePalette = pendingRestore ?? mode.afterClosingPalette }
+        if !paletteVisible { beforePalette = beforeEditor ?? pendingRestore ?? mode.afterClosingPalette }
+        if editorVisible { beforeEditor = nil; settingsWindow?.close() }
         setMode(arrange ? .allVisible : .expanded)
         if paletteWindow == nil {
             let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 640, height: 490), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -422,7 +437,8 @@ import BarFoldCore
     func toggleArrangement() {
         guard paletteVisible, !operationInProgress else { return }
         setMode(isArranging ? .expanded : .allVisible)
-        reloadAfterLayout()
+        if !isArranging { items.removeAll { $0.section == .alwaysHidden } }
+        reloadAfterLayout(keepItems: true)
     }
     private func reloadAfterLayout(keepItems: Bool = false) {
         cancelDiscovery()
@@ -490,12 +506,20 @@ import BarFoldCore
         layoutUnavailable = result == nil
         guard let found = result else { return }
         if editorVisible && !items.isEmpty {
-            let order = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($1.id, $0) })
-            items = found.sorted { (order[$0.id] ?? Int.max) < (order[$1.id] ?? Int.max) }
+            items = Self.editorOrder(found, previous: items)
         } else {
             items = found
         }
         if let guide = placement, guide.isConfirmed(in: found) { cancelPlacement() }
+    }
+    static func editorOrder(_ found: [MenuItem], previous: [MenuItem]) -> [MenuItem] {
+        // Append arrivals to the destination so its existing tiles stay put.
+        let order = Dictionary(uniqueKeysWithValues: previous.enumerated().map { ($1.id, ($0, $1.section)) })
+        func rank(_ item: MenuItem) -> Int {
+            guard let (index, section) = order[item.id], section == item.section else { return .max }
+            return index
+        }
+        return found.sorted { rank($0) < rank($1) }
     }
     private func readCatalog(arranging: Bool) async -> [MenuItem]? {
         await ItemCatalog.stableRead(layout: { self.layout.catalogLayout }) { snapshot in
@@ -563,7 +587,14 @@ import BarFoldCore
         }
     }
 
-    func moveItem(_ item: MenuItem, section: ItemSection) {
+    func dropInPool(_ item: MenuItem, section: ItemSection) {
+        guard editorVisible, !testMode else { return }
+        let assist = StatusLayout.usesHostedBar && preferences.assistedPoolDrop && canMoveItems
+        let release = assist ? PoolRelease(editor: settingsWindow) : nil
+        moveItem(item, section: section, release: release)
+    }
+
+    func moveItem(_ item: MenuItem, section: ItemSection, release: PoolRelease? = nil) {
         guard isArranging, catalogVisible, !layoutUnavailable, !operationInProgress,
               let current = items.first(where: { $0.id == item.id && $0.pid == item.pid }),
               current.section != section else { return }
@@ -573,6 +604,7 @@ import BarFoldCore
         cancelDiscovery()
         operationInProgress = true
         pendingItemID = item.id
+        dropNote = nil
         if !configurationLocked { message = "" }
         Task {
             defer {
@@ -594,17 +626,19 @@ import BarFoldCore
                 }
                 guard catalogVisible, isArranging, NSApp.isActive else { throw InteractionFailure.stale }
                 if candidate.section != section {
-                    if candidate.needsNativeDrag(canPost: postEventGranted) ||
-                        (StatusLayout.usesHostedBar && !layout.pairedForMove) {
+                    if candidate.requiresManualPlacement(canPost: canMoveItems,
+                        assistedRelease: release != nil && preferences.assistedPoolDrop) {
                         guidePlacement(candidate, to: section)
                         return
                     }
-                    try await interaction.move(candidate, to: section, layout: layout)
+                    try await interaction.move(candidate, to: section, layout: layout, release: release)
                 }
                 if !editorVisible && !configurationLocked { message = "图标已移到「\(section.label)」。" }
             } catch {
                 readPermissions()
-                if !configurationLocked { message = error.localizedDescription }
+                if editorVisible {
+                    dropNote = error.localizedDescription
+                } else if !configurationLocked { message = error.localizedDescription }
             }
         }
     }

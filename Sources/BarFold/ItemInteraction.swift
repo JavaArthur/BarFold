@@ -3,7 +3,7 @@ import ApplicationServices
 import BarFoldCore
 
 enum InteractionFailure: LocalizedError {
-    case permission, postPermission, interrupted, stale, offscreen, creation, position, unconfirmed
+    case permission, postPermission, interrupted, stale, offscreen, creation, position, unconfirmed, fixed
     var errorDescription: String? {
         switch self {
         case .permission: return "BarFold 尚未获得辅助功能权限。请在权限页重新检测。"
@@ -14,6 +14,7 @@ enum InteractionFailure: LocalizedError {
         case .creation: return "无法创建鼠标事件，请稍后再试。"
         case .position: return "未确认移入目标分区。请查看刷新后的列表，或按住 ⌘ 在菜单栏拖动。部分系统图标位置固定。"
         case .unconfirmed: return "应用未及时响应，请查看菜单是否已经打开。"
+        case .fixed: return "这个系统图标的位置固定，无法移动。"
         }
     }
 }
@@ -40,17 +41,33 @@ enum InteractionFailure: LocalizedError {
         try await gesture(for: item, from: source.point, to: nil)
     }
 
-    func move(_ item: MenuItem, to section: ItemSection, layout: StatusLayout) async throws {
+    func move(_ item: MenuItem, to section: ItemSection, layout: StatusLayout,
+              release: PoolRelease? = nil) async throws {
         guard !busy, section != item.section else { throw InteractionFailure.stale }
         busy = true
         defer { busy = false }
-        let source = try await target(item, layout: layout, section: item.section, verifyPointer: true)
-        guard layout.pairedForMove, let divider = layout.dividerRect,
-              let destination = MenuGeometry.dropPoint(for: section, divider: divider,
-                                                       alwaysDivider: layout.permanentRect, screen: source.screen) else {
-            throw InteractionFailure.position
+        if let release {
+            guard StatusLayout.usesHostedBar, let element = item.axElement,
+                  let snapshot = layout.catalogLayout else { throw InteractionFailure.stale }
+            let source = try await target(item, layout: layout, section: item.section, verifyPointer: true)
+            let slots = try await Self.liveSlots(element, at: source.point, screen: source.screen, divider: snapshot.divider)
+            guard let destination = snapshot.hostedDropPoint(for: section, source: source.point,
+                                                             slots: slots, screen: source.screen) else {
+                throw InteractionFailure.stale
+            }
+            let current = try await target(item, layout: layout, section: item.section, verifyPointer: true)
+            guard snapshot == layout.catalogLayout, current.point == source.point,
+                  current.screen == source.screen else { throw InteractionFailure.stale }
+            try await release.perform(from: source.point, to: destination)
+        } else {
+            let source = try await target(item, layout: layout, section: item.section, verifyPointer: true)
+            guard layout.pairedForMove, let divider = layout.dividerRect,
+                  let destination = MenuGeometry.dropPoint(for: section, divider: divider,
+                                                           alwaysDivider: layout.permanentRect, screen: source.screen) else {
+                throw InteractionFailure.position
+            }
+            try await gesture(for: item, from: source.point, to: destination)
         }
-        try await gesture(for: item, from: source.point, to: destination)
         // Both the item and the dividers can animate. Re-read the live layout
         // without posting a second drag, even if the first read is stale.
         var confirmed = false
@@ -67,6 +84,26 @@ enum InteractionFailure: LocalizedError {
             }
         }
         throw InteractionFailure.position
+    }
+
+    private nonisolated static func liveSlots(_ element: AXUIElement, at point: CGPoint,
+                                              screen: CGRect, divider: CGRect) async throws -> [CGRect] {
+        // The host exposes the clock and Control Center identifiers on the
+        // hit-tested child, even when the owner's AX proxy has no identifier.
+        var hit: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(point.x), Float(point.y),
+                                               &hit) == .success, let hit else { throw InteractionFailure.stale }
+        AXUIElementSetMessagingTimeout(hit, 0.08)
+        for candidate in [hit, element] {
+            var value: CFTypeRef?
+            AXUIElementCopyAttributeValue(candidate, kAXIdentifierAttribute as CFString, &value)
+            let identifier = (value as? String ?? "").lowercased()
+            if identifier.hasPrefix("live-activity-pill") ||
+                ["com.apple.menuextra.clock", "com.apple.menuextra.controlcenter"].contains(identifier) {
+                throw InteractionFailure.fixed
+            }
+        }
+        return StatusAccessibility.hostedBarFrames(screen: screen, divider: divider)
     }
 
     private nonisolated static func press(_ element: AXUIElement) async -> AXError {

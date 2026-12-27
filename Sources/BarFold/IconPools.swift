@@ -76,6 +76,7 @@ struct IconPools: View {
     var animate = true
     var placement: PlacementGuide?
     var pendingID: String?
+    var onPoolDrop: ((MenuItem, ItemSection) -> Void)?
     let onMove: (MenuItem, ItemSection) -> Void
     @PoolState private var pickerID: String?
     @PoolState private var space = PoolSpace()
@@ -84,7 +85,7 @@ struct IconPools: View {
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     private var reduceMotion: Bool { systemReduceMotion || !animate }
     private var dark: Bool { scheme == .dark }
-    private var spring: Animation? { reduceMotion ? nil : .spring(response: 0.26, dampingFraction: 0.74) }
+    private var highlight: Animation? { reduceMotion ? nil : .easeOut(duration: 0.14) }
 
     var body: some View {
         GeometryReader { canvas in
@@ -101,9 +102,8 @@ struct IconPools: View {
         .background(PoolMarker(space: space))
         .overlay(alignment: .topLeading) {
             if let lifted, let item = selection.items.first(where: { $0.id == lifted.id }) {
-                PoolImage(item: item, size: 62)
+                PoolImage(item: item, size: 54)
                     .shadow(color: .black.opacity(0.28), radius: 8, y: 6)
-                    .rotationEffect(.degrees(reduceMotion ? 0 : -6))
                     .position(lifted.point)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -158,7 +158,7 @@ struct IconPools: View {
             VStack(spacing: 0) {
                 HStack(spacing: 7) {
                     Image(systemName: active ? "arrow.down.to.line" : section.poolSymbol)
-                        .font(.system(size: 14, weight: .bold))
+                        .font(.system(size: 14, weight: .bold)).frame(width: 18)
                     Text(section.label).font(.system(size: 15, weight: .semibold))
                     Text("\(entries.count)").font(.system(size: 12, weight: .bold, design: .rounded))
                         .monospacedDigit().padding(.horizontal, 7).frame(height: 20)
@@ -186,7 +186,7 @@ struct IconPools: View {
             // Animate decoration only. Animating the whole grid keeps outgoing
             // pointer views alive when the last item leaves a pool.
             .background(PoolWater(section: section, accent: color, dark: dark, active: active)
-                .animation(spring, value: active))
+                .animation(highlight, value: active))
             .clipShape(shape)
             .overlay {
                 shape.strokeBorder(color.opacity(active ? 0.98 : waiting ? 0.68 : dark ? 0.24 : 0.17),
@@ -195,17 +195,6 @@ struct IconPools: View {
                     .allowsHitTesting(false)
             }
             .shadow(color: color.opacity(active ? 0.26 : 0), radius: 14, y: 2)
-            .overlay {
-                if !reduceMotion {
-                    shape.strokeBorder(color, lineWidth: 2).allowsHitTesting(false)
-                        .keyframeAnimator(initialValue: CGFloat(1), trigger: entries.count) { ring, phase in
-                            ring.scaleEffect(0.89 + phase * 0.11).opacity(0.58 * (1 - phase))
-                        } keyframes: { _ in
-                            MoveKeyframe(0)
-                            CubicKeyframe(1, duration: 0.42)
-                        }
-                }
-            }
             .contentShape(Rectangle())
             .background(PoolMarker(space: space, section: section))
             .accessibilityElement(children: .contain)
@@ -216,17 +205,16 @@ struct IconPools: View {
     private func tiles(_ entries: [MenuItem], ghost: MenuItem?, color: Color) -> some View {
         let count = entries.count + (ghost == nil ? 0 : 1)
         return GeometryReader { frame in
+            // Size slots from the viewport alone. Appending a pending icon or
+            // crossing a row boundary must not rescale or recenter its peers.
             let compact = frame.size.height < 134
-            let pitch: CGFloat = compact ? 49 : 60
-            let capacity = max(1, Int(frame.size.width / pitch))
-            let rows = max(1, (count + capacity - 1) / capacity)
-            let columns = (count + rows - 1) / rows
-            let side = min(pitch + 13, frame.size.width / CGFloat(columns))
-            let rowHeight = max(pitch - 4, min(side, (frame.size.height - 12) / CGFloat(rows)))
-            let stackHeight = CGFloat(rows) * rowHeight
-            let scroll = stackHeight > frame.size.height - 4
+            let columns = max(1, Int(frame.size.width / (compact ? 56 : 76)))
+            let rows = max(1, (count + columns - 1) / columns)
+            let side = frame.size.width / CGFloat(columns)
+            let rowHeight = max(compact ? 38 : 54, min(compact ? 54 : 68, (frame.size.height - 8) / 2))
+            let scroll = CGFloat(rows) * rowHeight + 8 > frame.size.height
             ScrollView(.vertical, showsIndicators: scroll) {
-                VStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(0..<rows, id: \.self) { row in
                         let start = row * columns
                         let end = min(count, start + columns)
@@ -249,8 +237,8 @@ struct IconPools: View {
                         .zIndex(entries.dropFirst(start).prefix(columns).contains(where: { $0.id == focus.hovered }) ? 1 : 0)
                     }
                 }
-                .padding(.vertical, scroll ? 8 : 0)
-                .frame(maxWidth: .infinity, minHeight: frame.size.height)
+                .padding(.vertical, 4)
+                .frame(maxWidth: .infinity, minHeight: frame.size.height, alignment: .topLeading)
             }
             .scrollDisabled(!scroll)
             .scrollClipDisabled(!scroll)
@@ -274,9 +262,8 @@ struct IconPools: View {
                             .symbolRenderingMode(.palette).foregroundStyle(.white, accent)
                     }
                 }
-                .scaleEffect(highlighted && !reduceMotion ? 1.30 : 1)
-                .offset(y: highlighted && !reduceMotion ? -4 : 0)
-                .animation(spring, value: highlighted)
+                .scaleEffect(highlighted && !reduceMotion ? 1.14 : 1)
+                .animation(highlight, value: highlighted)
         }
         .frame(width: side, height: height)
         .contentShape(Rectangle())
@@ -296,7 +283,7 @@ struct IconPools: View {
                     endDrag()
                     let ref = IconReference(session: selection.session, id: item.id)
                     guard let zone, let current = selection.resolve([ref], to: zone) else { return }
-                    onMove(current, zone)
+                    (onPoolDrop ?? onMove)(current, zone)
                 }
             }
             .onHover { inside in

@@ -87,6 +87,15 @@ final class StatusLayout {
     }
 
     func apply(_ mode: FoldMode) {
+        // Commit the two halves and the icon in the same AppKit transaction.
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = 0
+            context.allowsImplicitAnimation = false
+            updateItems(mode)
+        }
+    }
+
+    private func updateItems(_ mode: FoldMode) {
         self.mode = mode
         let screen = control.button?.window?.screen ?? NSScreen.main
         let width = split
@@ -109,13 +118,24 @@ final class StatusLayout {
             button.isEnabled = !hidden
             button.title = showTargets ? (deep ? "← 始终隐藏" : "← 折叠") : ""
             button.imagePosition = showTargets ? .imageTrailing : .imageOnly
-            button.image = hidden ? nil : BrandIcon.separator(permanent: deep, compact: showTargets)
+            if hidden { button.image = nil }
+            else if button.image?.size.width != (showTargets ? 7 : 20) {
+                button.image = BrandIcon.separator(permanent: deep, compact: showTargets)
+            }
             resize(item, hidden ? width : showTargets ? (deep ? 84 : 60) : 22)
         }
-        resize(dividerPad, mode == .collapsed ? width : 0)
+        // When opening both sections, remove the leftmost obstruction first.
+        // When closing, cover the regular section before resizing the deep one.
+        if mode.showsAllSections {
+            display(permanent, hidden: false, deep: true)
+            resize(permanentPad, 0)
+        }
         display(divider, hidden: mode == .collapsed, deep: false)
-        resize(permanentPad, mode.showsAllSections ? 0 : width)
-        display(permanent, hidden: !mode.showsAllSections, deep: true)
+        resize(dividerPad, mode == .collapsed ? width : 0)
+        if !mode.showsAllSections {
+            display(permanent, hidden: true, deep: true)
+            resize(permanentPad, width)
+        }
         resize(control, manual ? 56 : 24)
         control.button?.image = BrandIcon.status(manual ? .done : mode == .collapsed ? .folded : mode == .allVisible ? .arranging : .expanded)
         control.button?.imagePosition = manual ? .imageLeading : .imageOnly

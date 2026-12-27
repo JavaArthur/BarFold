@@ -48,7 +48,6 @@ struct IconManager: View {
         let matches = filtered
         VStack(spacing: 12) {
             if !model.canChooseDestination { AccessNotice(model: model) }
-            if model.layoutUnavailable && !model.items.isEmpty { LayoutNotice(model: model) }
             if !model.items.isEmpty {
                 HStack(spacing: 10) {
                     Picker("显示方式", selection: $showList) {
@@ -77,17 +76,27 @@ struct IconManager: View {
                 } else {
                     IconPools(selection: selection(for: matches), focus: $focus, filtering: !query.isEmpty,
                               placement: model.placement, pendingID: model.pendingItemID,
+                              onPoolDrop: { model.dropInPool($0, section: $1) },
                               onMove: { model.moveItem($0, section: $1) })
                 }
-                if model.placement == nil && model.canChooseDestination && !model.layoutUnavailable {
-                    HStack(spacing: 6) {
-                        Image(systemName: "hand.draw")
-                        Text(showList ? "勾选分区，或拖到目标列" : "按住图标拖到目标区，亮起后松手")
-                        Spacer(minLength: 0)
-                        if matches.contains(where: { $0.needsNativeDrag(canPost: model.postEventGranted) }) {
-                            Text("系统托管图标需在菜单栏 ⌘ 拖动").foregroundStyle(.secondary)
+                if model.canChooseDestination || model.layoutUnavailable {
+                    // Keep the same space for guidance during and after a drop.
+                    // Resizing the board here can change the number of columns.
+                    ZStack {
+                        if model.layoutUnavailable {
+                            LayoutNotice(model: model)
+                        } else if let guide = model.placement {
+                            PlacementNotice(model: model, guide: guide)
+                        } else if let note = model.dropNote {
+                            Label(note, systemImage: "info.circle").font(.callout)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        } else {
+                            Label(poolHint, systemImage: "hand.draw")
+                                .font(.callout).foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
                         }
-                    }.font(.callout).foregroundStyle(.secondary)
+                    }
+                    .frame(height: 48)
                 }
             } else if model.refreshInProgress {
                 ProgressView("正在读取菜单栏…").controlSize(.small).frame(maxHeight: .infinity)
@@ -109,15 +118,20 @@ struct IconManager: View {
                     Text("按住 ⌘ 拖动图标，无需授权。").font(.callout).foregroundStyle(.secondary)
                 }.frame(maxWidth: 460, maxHeight: .infinity)
             }
-            if let guide = model.placement, !model.layoutUnavailable {
-                PlacementNotice(model: model, guide: guide)
-            }
         }
         .padding(.horizontal, 20).padding(.vertical, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: model.editorVisible) { _, open in
             if !open { session = UUID(); query = ""; targeted = nil; focus = PoolFocus() }
         }
+    }
+
+    private var poolHint: String {
+        if showList { return "勾选分区，或拖到目标列" }
+        if StatusLayout.usesHostedBar && model.preferences.assistedPoolDrop && model.canMoveItems {
+            return "拖到目标区松手。指针会短暂移到菜单栏，手动操作可中断。"
+        }
+        return "按住图标拖到目标区，亮起后松手"
     }
 
     private func list(_ selection: IconSelection) -> some View {
@@ -261,7 +275,7 @@ struct LayoutNotice: View {
             Spacer(minLength: 0)
             Button("重新读取") { model.refresh() }.disabled(model.refreshInProgress)
         }
-        .font(.callout).padding(10)
+        .font(.callout).padding(.horizontal, 10).frame(height: 48)
         .background(.tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
     }
 }

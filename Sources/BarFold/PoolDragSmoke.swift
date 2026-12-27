@@ -63,6 +63,8 @@ private final class PoolTestPanel: NSPanel {
                 throw failure("expected one \(id) in \(source), found \(matches.map(\.section)) among \(before.count) tiles")
             }
             let start = center(tile)
+            let firstPeer = before.first { $0.section == destination && $0.itemID != id }
+            let fixedCenter = firstPeer.map(center)
             // NSView.hitTest takes a point in its superview's coordinates.
             let probe = content.superview?.convert(start, from: nil) ?? start
             guard let hit = content.hitTest(probe) as? PoolPointerView, hit === tile else {
@@ -120,6 +122,11 @@ private final class PoolTestPanel: NSPanel {
             let after = tiles(in: content)
             let placed = after.filter { $0.itemID == id }
             let expected = destination ?? source
+            if destination != source, let firstPeer, let fixedCenter,
+               let peer = after.first(where: { $0.itemID == firstPeer.itemID }),
+               center(peer) != fixedCenter {
+                throw failure("appending an icon shifted its neighbour from \(fixedCenter) to \(center(peer))")
+            }
             guard !clicked, !hit.isDragging, before.count == after.count, placed.count == 1, placed.first?.section == expected else {
                 throw failure("\(id) \(source) → \(expected) at \(end) in \(size), got \(placed.map(\.section)), click=\(clicked)")
             }

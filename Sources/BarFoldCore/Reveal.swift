@@ -12,12 +12,22 @@ extension MenuGeometry {
 public struct HoverIntent {
     private var entered: TimeInterval?
     private var needsExit = false
+    private var revealedAt: TimeInterval?
 
     public init() {}
 
     public mutating func cancel(untilExit: Bool = false) {
         entered = nil
         needsExit = untilExit
+        revealedAt = nil
+    }
+
+    /// A click that lands just as hover opens the bar expresses the same
+    /// intent. Only absorb that first release, never a later deliberate click.
+    public mutating func consumeOpeningClick(now: TimeInterval) -> Bool {
+        defer { revealedAt = nil }
+        guard let revealedAt else { return false }
+        return now >= revealedAt && now - revealedAt < 0.35
     }
 
     public mutating func sample(inside: Bool, blocked: Bool, now: TimeInterval, delay: TimeInterval) -> Bool {
@@ -27,7 +37,20 @@ public struct HoverIntent {
         guard let entered else { self.entered = now; return false }
         guard now - entered >= delay else { return false }
         cancel(untilExit: true)
+        revealedAt = now
         return true
+    }
+}
+
+/// Start the delay when the user leaves, rather than at expansion. Checking
+/// only at the timer's expiry made a one-second setting feel instantaneous.
+public struct CollapseIntent {
+    private var outsideSince: TimeInterval?
+    public init() {}
+    public mutating func sample(blocked: Bool, now: TimeInterval, delay: TimeInterval) -> Bool {
+        guard !blocked else { outsideSince = nil; return false }
+        guard let outsideSince else { self.outsideSince = now; return false }
+        return now - outsideSince >= delay
     }
 }
 
