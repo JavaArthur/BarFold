@@ -6,6 +6,16 @@ import BarFoldCore
     var smoke: NativeSmoke?
     func applicationDidFinishLaunching(_ notification: Notification) {
         let arguments = CommandLine.arguments
+        if arguments.contains("--offscreen-smoke") {
+            guard let index = arguments.firstIndex(of: "--report"), arguments.indices.contains(index + 1) else { exit(2) }
+            do {
+                try OffscreenSmoke.run(directory: URL(fileURLWithPath: arguments[index + 1]))
+                exit(0)
+            } catch {
+                fputs("Offscreen checks failed: \(error)\n", stderr)
+                exit(1)
+            }
+        }
         let isSmoke = arguments.contains("--native-smoke")
         if !isSmoke, let id = Bundle.main.bundleIdentifier,
            NSRunningApplication.runningApplications(withBundleIdentifier: id).contains(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }) {
@@ -29,14 +39,36 @@ import BarFoldCore
         let quit = NSMenuItem(title: "退出 BarFold", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quit.target = NSApp; actions.addItem(quit); NSApp.mainMenu = appMenu
         if isSmoke { NativeSmoke.seedPositions() }
-        let model = AppModel(configURL: config, testMode: isSmoke); self.model = model
+        let model = AppModel(configURL: config, testMode: isSmoke, arrange: arguments.contains("--arrange")); self.model = model
         if isSmoke {
             let report: String
             if let i = arguments.firstIndex(of: "--report"), arguments.indices.contains(i + 1) { report = arguments[i + 1] }
             else { report = "/tmp/BarFold-smoke.json" }
             let smoke = NativeSmoke(model: model, reportURL: URL(fileURLWithPath: report)); self.smoke = smoke
             smoke.run()
-        } else { model.start(); if arguments.contains("--settings") { model.showSettings() } }
+        } else {
+            model.start()
+            if arguments.contains("--settings") { model.showSettings() }
+            if arguments.contains("--diagnose-layout") {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                    // Only inspect our own buttons. No desktop capture or accessibility access.
+                    print("mode=\(model.mode.rawValue) rehideTimer=\(model.collapseTimerActive) hoverMonitor=\(model.hoverMonitorActive)")
+                    for item in [model.layout.control, model.layout.divider, model.layout.permanent].compactMap({ $0 }) {
+                        guard let button = item.button, let window = button.window else {
+                            print("missing status button")
+                            continue
+                        }
+                        let frame = window.frame
+                        let visible = window.isVisible && window.occlusionState.contains(.visible) &&
+                            NSScreen.screens.contains { $0.frame.contains(CGPoint(x: frame.midX, y: frame.midY)) }
+                        let image = button.cell?.imageRect(forBounds: button.bounds) ?? .zero
+                        print("\(item.autosaveName ?? "?") visible=\(visible) frame=\(frame) title=\(button.title) image=\(image)")
+                    }
+                    print("pairedBoundary=\(model.layout.dividerRect != nil)")
+                    fflush(stdout)
+                }
+            }
+        }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         model?.showSettings(); return true

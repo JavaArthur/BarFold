@@ -30,6 +30,27 @@ check("toggle from arrange collapses; next toggle keeps always-hidden section cl
     guard state.mode == .collapsed else { return false }
     state.toggle(); return state.mode == .expanded
 }
+check("manual arrangement outlives all rehide timers, including after closing settings") {
+    var state = FoldState()
+    let previous = state.generation
+    state.set(.manual)
+    state.beginHold()
+    state.endHold()
+    return !state.mayAutoCollapse(ticket: previous) && !state.mayAutoCollapse(ticket: state.generation)
+}
+check("closing a temporary palette preserves only an explicit manual arrangement") {
+    FoldMode.manual.afterClosingPalette == .manual && FoldMode.allVisible.afterClosingPalette == .expanded &&
+        FoldMode.collapsed.afterClosingPalette == .collapsed && FoldMode.expanded.afterClosingPalette == .expanded
+}
+check("done folds both sections and the next expansion can rehide normally") {
+    var state = FoldState()
+    state.set(.manual)
+    guard state.mode.showsAllSections else { return false }
+    state.toggle()
+    guard state.mode == .collapsed && !state.mode.showsAllSections else { return false }
+    state.toggle()
+    return state.mode == .expanded && !state.mode.showsAllSections && state.mayAutoCollapse(ticket: state.generation)
+}
 check("hover expands once after the configured dwell time") {
     var hover = HoverIntent()
     return !hover.sample(inside: true, blocked: false, now: 0, delay: 0.75) &&

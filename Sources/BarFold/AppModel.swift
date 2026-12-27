@@ -9,8 +9,8 @@ import BarFoldCore
     @Published var items: [MenuItem] = []
     @Published var message = ""
     @Published var refreshInProgress = false
-    @Published var accessibilityGranted = ItemCatalog.accessibilityPermission
-    @Published var screenGranted = ItemCatalog.screenPermission
+    @Published var accessibilityGranted = false
+    @Published var screenGranted = false
     @Published var loginEnabled = false
     @Published var operationInProgress = false
     @Published var configurationLocked = false
@@ -20,10 +20,10 @@ import BarFoldCore
     private var recordingShortcut = false
     var paletteRefreshActive: Bool { paletteTimer?.isValid == true }
     var shortcutLabel: String { ShortcutPolicy.label(key: preferences.shortcutKeyCode, modifiers: preferences.shortcutModifiers, displayKey: preferences.shortcutDisplayKey) }
-    let layout: StatusLayout
+    private(set) lazy var layout = StatusLayout(prefix: testMode ? "BarFold.Smoke.Split" : "BarFold")
     let store: PreferencesStore
     private var fold = FoldState()
-    private let hotKey = HotKey()
+    private lazy var hotKey = HotKey()
     private let catalog = ItemCatalog()
     private let interaction = ItemInteraction()
     private var timer: Timer?
@@ -45,11 +45,13 @@ import BarFoldCore
     var isArranging: Bool { mode == .allVisible }
     private let testMode: Bool
 
-    init(configURL: URL, testMode: Bool = false) {
+    init(configURL: URL, testMode: Bool = false, offscreen: Bool = false, arrange: Bool = false) {
         self.testMode = testMode
         self.store = PreferencesStore(url: configURL)
-        self.layout = StatusLayout(prefix: testMode ? "BarFold.Smoke.Split" : "BarFold")
         super.init()
+        if offscreen { return }
+        accessibilityGranted = ItemCatalog.accessibilityPermission
+        screenGranted = ItemCatalog.screenPermission
         do {
             let firstRun = !FileManager.default.fileExists(atPath: configURL.path)
             preferences = try store.load()
@@ -64,17 +66,19 @@ import BarFoldCore
         layout.onPrimary = { [weak self] in self?.performPrimaryAction() }
         layout.onPalette = { [weak self] in self?.showPalette() }
         layout.primaryAction = preferences.primaryAction
+        layout.onArrange = { [weak self] in self?.toggleManualArrangement() }
         layout.onMenu = { [weak self] in self?.showMenu() }
         hotKey.action = { [weak self] in self?.performPrimaryAction() }
         if !testMode { applyShortcut() }
         loginEnabled = SMAppService.mainApp.status == .enabled
-        setMode(preferences.setupCompleted && preferences.launchCollapsed ? .collapsed : .expanded)
+        let initial: FoldMode = preferences.setupCompleted && preferences.launchCollapsed ? .collapsed : .expanded
+        setMode(arrange ? .manual : initial)
         NotificationCenter.default.addObserver(self, selector: #selector(screenChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(activated), name: NSApplication.didBecomeActiveNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(deactivated), name: NSApplication.didResignActiveNotification, object: nil)
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(screenChanged), name: NSWorkspace.didWakeNotification, object: nil)
     }
-    func start() { if !preferences.setupCompleted && !testMode { showSettings() } }
+    func start() { if !preferences.setupCompleted && !testMode && mode != .manual { showSettings() } }
     func setMode(_ next: FoldMode) {
         pendingRestore = nil
         fold.set(next)
@@ -88,7 +92,7 @@ import BarFoldCore
         layoutRevision += 1
         let revision = layoutRevision
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-            guard let self, self.layoutRevision == revision, self.mode != .allVisible,
+            guard let self, self.layoutRevision == revision, !self.mode.showsAllSections,
                   let control = self.layout.control.button?.window else { return }
             let position = CGPoint(x: control.frame.midX, y: control.frame.midY)
             // On macOS 27 a just-resized spacer can report its old origin and new
@@ -105,6 +109,7 @@ import BarFoldCore
     }
     func toggle() {
         guard !operationInProgress else { return }
+        if mode == .manual { settingsWindow?.close() }
         let next: FoldMode = mode == .collapsed ? .expanded : .collapsed
         if paletteVisible {
             beforePalette = nil
@@ -112,8 +117,25 @@ import BarFoldCore
         }
         setMode(next)
     }
+    func beginManualArrangement() {
+        guard !operationInProgress else { return }
+        if paletteVisible {
+            beforePalette = nil
+            closePalette()
+        }
+        settingsWindow?.close()
+        setMode(.manual)
+    }
+    func toggleManualArrangement() {
+        if mode == .manual { toggle() }
+        else { beginManualArrangement() }
+    }
     func finishSetup() {
         guard !operationInProgress else { return }
+        if preferences.setupCompleted || configurationLocked {
+            settingsWindow?.close()
+            return
+        }
         updatePreferences { $0.setupCompleted = true }
         if preferences.setupCompleted {
             settingsWindow?.close()
@@ -126,7 +148,7 @@ import BarFoldCore
         }
     }
     func performPrimaryAction() {
-        if preferences.primaryAction == .fold { toggle() }
+        if mode == .manual || preferences.primaryAction == .fold { toggle() }
         else if paletteVisible && !preferences.palettePinned { closePalette() }
         else { showPalette() }
     }
@@ -263,7 +285,8 @@ import BarFoldCore
     }
     func showSettings() {
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 650, height: 650), styleMask: [.titled, .closable, .miniaturizable], backing: .buffered, defer: false)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 560), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            window.contentMinSize = NSSize(width: 580, height: 510)
             window.title = "BarFold · 设置"; window.isReleasedWhenClosed = false; window.delegate = self
             window.contentView = NSHostingView(rootView: SettingsView(model: self)); window.center(); settingsWindow = window
         }
@@ -271,7 +294,7 @@ import BarFoldCore
     }
     func showPalette(arrange: Bool = false) {
         guard !operationInProgress else { return }
-        if !paletteVisible { beforePalette = pendingRestore ?? (mode == .collapsed ? .collapsed : .expanded) }
+        if !paletteVisible { beforePalette = pendingRestore ?? mode.afterClosingPalette }
         setMode(arrange ? .allVisible : .expanded)
         if paletteWindow == nil {
             let window = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 640, height: 490), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
@@ -460,9 +483,10 @@ import BarFoldCore
         func add(_ title: String, _ selector: Selector, key: String = "") {
             let item = NSMenuItem(title: title, action: selector, keyEquivalent: key); item.target = self; menu.addItem(item)
         }
-        add(mode == .collapsed ? "展开图标" : "折叠图标", #selector(menuToggle))
+        if mode != .manual { add(mode == .collapsed ? "展开图标" : "折叠图标", #selector(menuToggle)) }
+        add(mode == .manual ? "完成整理并折叠" : "在菜单栏整理…", #selector(menuManual))
         add("图标面板…", #selector(menuPalette))
-        add("整理全部图标…", #selector(menuArrange))
+        add("在面板整理全部…", #selector(menuArrange))
         menu.addItem(.separator())
         add("悬停自动展开", #selector(menuHover))
         menu.items.last?.state = preferences.hoverToExpand ? .on : .off
@@ -473,6 +497,7 @@ import BarFoldCore
     func menuWillOpen(_ menu: NSMenu) { if !menuHeld { menuHeld = true; fold.beginHold(); scheduleCollapse(); configureHover() } }
     func menuDidClose(_ menu: NSMenu) { if menuHeld { menuHeld = false; fold.endHold(); scheduleCollapse(); configureHover() } }
     @objc private func menuHover() { updatePreferences { $0.hoverToExpand.toggle() } }
+    @objc private func menuManual() { toggleManualArrangement() }
     @objc private func menuToggle() { toggle() }
     @objc private func menuPalette() { showPalette() }
     @objc private func menuArrange() { showPalette(arrange: true) }

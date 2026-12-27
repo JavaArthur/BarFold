@@ -144,6 +144,24 @@ import BarFoldDesign
             record("immediate close cancels deferred discovery", !model.refreshInProgress && model.items.isEmpty && !model.paletteVisible && model.mode == .collapsed)
             model.updatePreferences { $0.hoverToExpand = false }
             record("turning off hover removes the monitor", !model.hoverMonitorActive)
+            model.updatePreferences {
+                $0.alwaysHiddenEnabled = true
+                $0.autoCollapseSeconds = 1
+                $0.hoverToExpand = true
+                $0.primaryAction = .palette
+            }
+            model.beginManualArrangement(); await settle()
+            record("manual arrangement exposes both sections without a timer",
+                   model.mode == .manual && visible(item) && visible(deep) && !model.collapseTimerActive && !model.hoverMonitorActive)
+            record("manual divider is labelled and the exit is visible", visible(model.layout.divider) && controlVisible &&
+                   model.layout.divider.button?.image != nil && model.layout.divider.button?.title == "← 折叠" &&
+                   model.layout.control.button?.title == "完成")
+            model.showPalette(); await settle()
+            model.closePalette(); await settle()
+            record("temporary palette returns to manual arrangement", model.mode == .manual && !model.collapseTimerActive)
+            model.performPrimaryAction(); await settle()
+            record("done overrides the palette preference and restores hover",
+                   model.mode == .collapsed && model.hoverMonitorActive && !model.paletteVisible)
             do {
                 let first = HotKey(), second = HotKey(), probe = HotKey()
                 let a = first.register(key: 64, modifiers: 0x1b00, enabled: true)

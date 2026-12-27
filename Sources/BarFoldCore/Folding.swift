@@ -1,7 +1,11 @@
 import Foundation
 import CoreGraphics
 
-public enum FoldMode: String, Codable { case collapsed, expanded, allVisible }
+public enum FoldMode: String, Codable {
+    case collapsed, expanded, allVisible, manual
+    public var showsAllSections: Bool { self == .allVisible || self == .manual }
+    public var afterClosingPalette: Self { self == .allVisible ? .expanded : self }
+}
 public enum PrimaryAction: String, Codable, CaseIterable { case fold, palette }
 public enum ItemSection: String, Codable, CaseIterable { case visible, hidden, alwaysHidden }
 
@@ -15,7 +19,7 @@ public struct FoldState: Equatable {
     public mutating func beginHold() { holdCount += 1; generation &+= 1 }
     public mutating func endHold() { holdCount = max(0, holdCount - 1); generation &+= 1 }
     public func mayAutoCollapse(ticket: UInt) -> Bool {
-        ticket == generation && mode != .collapsed && holdCount == 0
+        ticket == generation && mode != .collapsed && mode != .manual && holdCount == 0
     }
 }
 

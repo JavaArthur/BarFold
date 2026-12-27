@@ -13,6 +13,8 @@ final class StatusLayout {
     var onPrimary: (() -> Void)?
     var onPalette: (() -> Void)?
     var onMenu: (() -> Void)?
+    var onArrange: (() -> Void)?
+    private let dividerActions = StatusActions()
     private let actions = StatusActions()
     private let prefix: String
     private let split = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
@@ -45,9 +47,11 @@ final class StatusLayout {
             let flags = NSApp.currentEvent?.modifierFlags ?? NSEvent.modifierFlags
             if NSApp.currentEvent?.type == .rightMouseUp || flags.contains(.control) { self.onMenu?() }
             else if flags.contains(.option) { self.onPalette?() }
+            else if flags.contains(.shift) { self.onArrange?() }
             else { self.onPrimary?() }
         }
-        configureDivider(divider, title: "│", label: "按住 ⌘ 将不常用图标拖到实线左侧")
+        dividerActions.action = { [weak self] in self?.onArrange?() }
+        configureDivider(divider, label: "左侧图标可折叠，按住 ⌘ 拖动。点击分界线开始或结束整理")
         apply(.expanded)
     }
 
@@ -58,10 +62,11 @@ final class StatusLayout {
         return pad
     }
 
-    private func configureDivider(_ item: NSStatusItem, title: String, label: String) {
-        item.button?.title = title
-        item.button?.alignment = .right
-        item.button?.font = NSFont.systemFont(ofSize: 16, weight: .light)
+    private func configureDivider(_ item: NSStatusItem, label: String) {
+        item.button?.target = dividerActions
+        item.button?.action = #selector(StatusActions.clicked(_:))
+        item.button?.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
+        item.button?.imageScaling = .scaleNone
         item.button?.toolTip = label
         item.button?.setAccessibilityLabel(label)
     }
@@ -72,7 +77,7 @@ final class StatusLayout {
             if split { permanentPad = Self.makePad("\(prefix).AlwaysPad") }
             let item = bar.statusItem(withLength: 22)
             item.autosaveName = "\(prefix).Always"
-            configureDivider(item, title: "┊", label: "始终隐藏分界线，左侧图标仅在整理时显示")
+            configureDivider(item, label: "始终隐藏分界线，左侧图标仅在整理时显示")
             permanent = item
         } else {
             if let permanent { bar.removeStatusItem(permanent) }
@@ -92,22 +97,39 @@ final class StatusLayout {
         func resize(_ item: NSStatusItem?, _ length: CGFloat) {
             if let item, item.length != length { item.length = length }
         }
+        let manual = mode == .manual
+        func display(_ item: NSStatusItem?, hidden: Bool, deep: Bool) {
+            guard let item, let button = item.button else { return }
+            // The large backing item is only a spacer. Keep both its hit area and
+            // artwork out of the way while the section is folded.
+            button.isEnabled = !hidden
+            button.title = manual ? (deep ? "← 始终隐藏" : "← 折叠") : ""
+            button.imagePosition = manual ? .imageTrailing : .imageOnly
+            button.image = hidden ? nil : BrandIcon.separator(permanent: deep, compact: manual)
+            resize(item, hidden ? width : manual ? (deep ? 84 : 60) : 22)
+        }
         resize(dividerPad, mode == .collapsed ? width : 0)
-        resize(divider, mode == .collapsed ? width : 22)
-        resize(permanentPad, mode == .allVisible ? 0 : width)
-        resize(permanent, mode == .allVisible ? 22 : width)
-        control.button?.image = BrandIcon.status(mode == .collapsed ? .folded : mode == .allVisible ? .arranging : .expanded)
-        control.button?.imagePosition = .imageOnly
+        display(divider, hidden: mode == .collapsed, deep: false)
+        resize(permanentPad, mode.showsAllSections ? 0 : width)
+        display(permanent, hidden: !mode.showsAllSections, deep: true)
+        resize(control, manual ? 56 : 24)
+        control.button?.image = BrandIcon.status(manual ? .done : mode == .collapsed ? .folded : mode == .allVisible ? .arranging : .expanded)
+        control.button?.imagePosition = manual ? .imageLeading : .imageOnly
         control.button?.imageScaling = .scaleNone
-        control.button?.title = ""
+        control.button?.title = manual ? "完成" : ""
         updateActionLabel()
     }
 
     var primaryAction: PrimaryAction = .fold { didSet { updateActionLabel() } }
     private func updateActionLabel() {
+        if mode == .manual {
+            control.button?.toolTip = "整理中 · 按住 ⌘ 把图标拖到实线左边，点此完成并折叠"
+            control.button?.setAccessibilityLabel("BarFold，完成整理并折叠")
+            return
+        }
         let action = primaryAction == .palette ? "打开图标面板" : mode == .collapsed ? "展开图标" : "折叠图标"
         let state = mode == .collapsed ? "已折叠" : mode == .allVisible ? "整理全部" : "已展开"
-        control.button?.toolTip = "BarFold · \(state)\n点击\(action) · ⌥ 点击打开面板 · 右键菜单"
+        control.button?.toolTip = "BarFold · \(state)\n点击\(action) · ⌥ 点击打开面板 · ⇧ 点击整理 · 右键菜单"
         control.button?.setAccessibilityLabel("BarFold，\(state)，\(action)")
     }
     func popUp(_ menu: NSMenu) {
@@ -133,7 +155,7 @@ final class StatusLayout {
         return Self.quartzRect(rect.union(edge))
     }
     var dividerRect: CGRect? { boundary(divider, pad: dividerPad, blocked: mode == .collapsed) }
-    var permanentRect: CGRect? { boundary(permanent, pad: permanentPad, blocked: mode != .allVisible) }
+    var permanentRect: CGRect? { boundary(permanent, pad: permanentPad, blocked: !mode.showsAllSections) }
     static func quartzRect(_ rect: CGRect) -> CGRect {
         let top = NSScreen.screens.first?.frame.maxY ?? 0
         return CGRect(x: rect.minX, y: top - rect.maxY, width: rect.width, height: rect.height)
