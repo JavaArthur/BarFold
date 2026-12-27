@@ -8,6 +8,7 @@ import BarFoldCore
     func applicationDidFinishLaunching(_ notification: Notification) {
         let arguments = CommandLine.arguments
         if arguments.contains("--offscreen-smoke") {
+            NSApp.setActivationPolicy(.prohibited)
             guard let index = arguments.firstIndex(of: "--report"), arguments.indices.contains(index + 1) else { exit(2) }
             Task {
                 do {
@@ -21,14 +22,28 @@ import BarFoldCore
             return
         }
         if Bundle.main.bundleIdentifier == "cn.aichanning.BarFold.PoolPreview" {
+            if arguments.contains("--verify-pool-drag") {
+                NSApp.setActivationPolicy(.prohibited)
+                do {
+                    try PoolDragSmoke.run(windowDispatch: true)
+                    exit(0)
+                } catch {
+                    fputs("Pool drag failed: \(error.localizedDescription)\n", stderr)
+                    exit(1)
+                }
+            }
             let window = PoolPreview.makeWindow()
             previewWindow = window
             if arguments.contains("--check-preview") {
                 print("previewOnly=\(model == nil) visible=\(window.isVisible) key=\(window.isKeyWindow)")
                 exit(model == nil && !window.isVisible && !window.isKeyWindow ? 0 : 1)
             }
-            window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
+            if arguments.contains("--background-preview") {
+                window.orderBack(nil)
+            } else {
+                window.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+            }
             return
         }
         let isSmoke = arguments.contains("--native-smoke")

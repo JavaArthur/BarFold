@@ -32,9 +32,9 @@ struct PoolFocus: Equatable {
         else if hovered == id { hovered = nil }
     }
 
-    mutating func highlight(_ section: ItemSection, inside: Bool) {
-        if inside { hovered = nil; target = section }
-        else if target == section { target = nil }
+    mutating func drag(from source: ItemSection, over zone: ItemSection?, selection: IconSelection) {
+        hovered = nil
+        target = zone.flatMap { $0 != source && selection.accepts($0) ? $0 : nil }
     }
 }
 
@@ -78,6 +78,8 @@ struct IconPools: View {
     var pendingID: String?
     let onMove: (MenuItem, ItemSection) -> Void
     @PoolState private var pickerID: String?
+    @PoolState private var space = PoolSpace()
+    @PoolState private var lifted: (id: String, point: CGPoint)?
     @Environment(\.colorScheme) private var scheme
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     private var reduceMotion: Bool { systemReduceMotion || !animate }
@@ -94,6 +96,18 @@ struct IconPools: View {
                     pool(.hidden)
                     pool(.alwaysHidden)
                 }
+            }
+        }
+        .background(PoolMarker(space: space))
+        .overlay(alignment: .topLeading) {
+            if let lifted, let item = selection.items.first(where: { $0.id == lifted.id }) {
+                PoolImage(item: item, size: 62)
+                    .shadow(color: .black.opacity(0.28), radius: 8, y: 6)
+                    .rotationEffect(.degrees(reduceMotion ? 0 : -6))
+                    .position(lifted.point)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .transaction { $0.animation = nil }
             }
         }
         .overlayPreferenceValue(TileBounds.self) { anchor in
@@ -115,10 +129,20 @@ struct IconPools: View {
             }
         }
         .onChange(of: selection.items.map(\.id)) { _, ids in
+            if let lifted, !ids.contains(lifted.id) { endDrag() }
             if let id = pickerID, !ids.contains(id) { pickerID = nil }
             if let id = focus.hovered, !ids.contains(id) { focus.hovered = nil }
         }
-        .onDisappear { focus = PoolFocus(); pickerID = nil }
+        .onChange(of: selection.session) { _, _ in endDrag(); pickerID = nil }
+        .onChange(of: selection.enabled) { _, enabled in
+            if !enabled { endDrag(); pickerID = nil }
+        }
+        .onDisappear { endDrag(); pickerID = nil }
+    }
+
+    private func endDrag() {
+        lifted = nil
+        focus = PoolFocus()
     }
 
     private func pool(_ section: ItemSection) -> some View {
@@ -152,13 +176,17 @@ struct IconPools: View {
                         Text(filtering ? "无匹配图标" : selection.accepts(section) ? "拖到这里" : "暂无图标")
                     }
                     .font(.system(size: 13, weight: .medium)).foregroundStyle(color)
+                    .opacity(active ? 0 : 1)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
                     tiles(entries, ghost: ghost, color: color).padding(.horizontal, compact ? 6 : 12)
                 }
             }
             .frame(width: area.size.width, height: area.size.height)
-            .background(PoolWater(section: section, accent: color, dark: dark, active: active))
+            // Animate decoration only. Animating the whole grid keeps outgoing
+            // pointer views alive when the last item leaves a pool.
+            .background(PoolWater(section: section, accent: color, dark: dark, active: active)
+                .animation(spring, value: active))
             .clipShape(shape)
             .overlay {
                 shape.strokeBorder(color.opacity(active ? 0.98 : waiting ? 0.68 : dark ? 0.24 : 0.17),
@@ -167,7 +195,6 @@ struct IconPools: View {
                     .allowsHitTesting(false)
             }
             .shadow(color: color.opacity(active ? 0.26 : 0), radius: 14, y: 2)
-            .animation(spring, value: active)
             .overlay {
                 if !reduceMotion {
                     shape.strokeBorder(color, lineWidth: 2).allowsHitTesting(false)
@@ -180,14 +207,7 @@ struct IconPools: View {
                 }
             }
             .contentShape(Rectangle())
-            .dropDestination(for: IconReference.self) { references, _ in
-                focus = PoolFocus()
-                guard let current = selection.resolve(references, to: section) else { return false }
-                onMove(current, section)
-                return true
-            } isTargeted: { inside in
-                focus.highlight(section, inside: inside)
-            }
+            .background(PoolMarker(space: space, section: section))
             .accessibilityElement(children: .contain)
             .accessibilityLabel("\(section.label)，\(entries.count) 个图标，\(section.poolHint)")
         }
@@ -231,7 +251,6 @@ struct IconPools: View {
                 }
                 .padding(.vertical, scroll ? 8 : 0)
                 .frame(maxWidth: .infinity, minHeight: frame.size.height)
-                .animation(spring, value: count)
             }
             .scrollDisabled(!scroll)
             .scrollClipDisabled(!scroll)
@@ -261,22 +280,35 @@ struct IconPools: View {
         }
         .frame(width: side, height: height)
         .contentShape(Rectangle())
-        .onHover { inside in
-            if pickerID == nil { focus.hover(item.id, inside: inside) }
-        }
+        .opacity(lifted?.id == item.id ? 0.23 : 1)
 
         if selection.enabled {
-            Button {
-                focus = PoolFocus()
+            let pick = {
+                endDrag()
                 pickerID = item.id
-            } label: { content }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(item.poolName)，\(item.section.label)")
-            .accessibilityHint("打开分区选择")
-            .draggable(IconReference(session: selection.session, id: item.id)) {
-                PoolImage(item: item, size: 56)
-                    .shadow(color: .black.opacity(0.20), radius: 7, y: 4).padding(10)
             }
+            content
+            .overlay {
+                PoolPointer(item: item, session: selection.session, space: space, onClick: pick) { point, zone in
+                    focus.drag(from: item.section, over: zone, selection: selection)
+                    lifted = (item.id, point)
+                } onFinish: { zone in
+                    endDrag()
+                    let ref = IconReference(session: selection.session, id: item.id)
+                    guard let zone, let current = selection.resolve([ref], to: zone) else { return }
+                    onMove(current, zone)
+                }
+            }
+            .onHover { inside in
+                if lifted == nil && pickerID == nil { focus.hover(item.id, inside: inside) }
+            }
+            .focusable()
+            .onKeyPress(.space) { pick(); return .handled }
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel("\(item.poolName)，\(item.section.label)")
+            .accessibilityHint("按住拖到另一个分区，或打开分区选择")
+            .accessibilityAction { pick() }
             .popover(isPresented: Binding(get: { pickerID == item.id }, set: { open in
                 if !open && pickerID == item.id { pickerID = nil }
             }), arrowEdge: .bottom) {
@@ -306,6 +338,7 @@ struct IconPools: View {
             .anchorPreference(key: TileBounds.self, value: .bounds) { highlighted ? $0 : nil }
         } else {
             content.accessibilityLabel(item.poolName)
+                .onHover { focus.hover(item.id, inside: $0) }
                 .anchorPreference(key: TileBounds.self, value: .bounds) { highlighted ? $0 : nil }
         }
     }

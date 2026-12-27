@@ -17,6 +17,7 @@ import BarFoldCore
             ("后台助手", "gearshape", .alwaysHidden)
         ]
         try await verifyPoolInteractions()
+        try PoolDragSmoke.run(report: directory)
         for small in [false, true] {
             let settings = small ? NSSize(width: 580, height: 510) : NSSize(width: 780, height: 640)
             let palette = small ? NSSize(width: 560, height: 360) : NSSize(width: 640, height: 490)
@@ -158,11 +159,13 @@ import BarFoldCore
         focus.hover(source.id, inside: true)
         focus.hover("other", inside: false)
         guard focus.hovered == source.id else { throw CocoaError(.coderInvalidValue) }
-        focus.highlight(.hidden, inside: true)
-        focus.highlight(.alwaysHidden, inside: true)
-        focus.highlight(.hidden, inside: false)
+        focus.drag(from: .visible, over: .hidden, selection: start)
+        guard focus.hovered == nil && focus.target == .hidden else { throw CocoaError(.coderInvalidValue) }
+        focus.drag(from: .visible, over: .alwaysHidden, selection: locked)
+        guard focus.target == nil else { throw CocoaError(.coderInvalidValue) }
+        focus.drag(from: .visible, over: .alwaysHidden, selection: start)
         guard focus.hovered == nil && focus.target == .alwaysHidden else { throw CocoaError(.coderInvalidValue) }
-        focus.highlight(.alwaysHidden, inside: false)
+        focus.drag(from: .visible, over: nil, selection: start)
         guard focus == PoolFocus() else { throw CocoaError(.coderInvalidValue) }
         print("PASS pool round trip, stale drag, locked, busy, hover and target transitions")
     }

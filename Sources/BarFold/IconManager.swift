@@ -81,7 +81,7 @@ struct IconManager: View {
                 if model.placement == nil && model.canChooseDestination {
                     HStack(spacing: 6) {
                         Image(systemName: "hand.draw")
-                        Text(showList ? "勾选分区，或拖到目标列" : "拖到目标区，或点图标选分区")
+                        Text(showList ? "勾选分区，或拖到目标列" : "按住图标拖到目标区，亮起后松手")
                         Spacer(minLength: 0)
                         if matches.contains(where: { $0.needsNativeDrag(canPost: model.postEventGranted) }) {
                             Text("系统托管图标需在菜单栏 ⌘ 拖动").foregroundStyle(.secondary)

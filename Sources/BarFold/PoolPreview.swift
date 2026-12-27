@@ -24,7 +24,6 @@ private typealias ExampleState<Value> = SwiftUI.State<Value>
 struct PoolPreview: View {
     @ExampleState private var examples = PoolExamples()
     @ExampleState private var focus = PoolFocus()
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(spacing: 17) {
@@ -41,11 +40,9 @@ struct PoolPreview: View {
                 }
             }
             IconPools(selection: examples.selection, focus: $focus) { item, destination in
-                withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.78)) {
-                    examples.move(item, to: destination)
-                }
+                examples.move(item, to: destination)
             }
-            Label("悬停看名称，拖放到目标区，或点图标选择分区。", systemImage: "hand.draw")
+            Label("按住图标直接拖，目标池亮起后松手。", systemImage: "hand.draw")
                 .foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(20)
@@ -57,7 +54,7 @@ struct PoolPreview: View {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 555),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable],
                               backing: .buffered, defer: false)
-        window.title = "BarFold · 图标池体验"
+        window.title = "BarFold · 图标池体验  \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")"
         window.contentMinSize = NSSize(width: 580, height: 435)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: PoolPreview())
