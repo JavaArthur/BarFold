@@ -137,7 +137,7 @@ check("a hosted pool drop targets the requested label even when the other spacer
     func drop(_ section: ItemSection, _ index: Int) -> CGPoint? {
         layout.hostedDropPoint(for: section, source: CGPoint(x: slots[index].midX, y: 15), slots: slots, screen: display)
     }
-    return drop(.alwaysHidden, 6) == CGPoint(x: 1429, y: 15) &&
+    return [1, 2, 6].allSatisfy { drop(.alwaysHidden, $0) == CGPoint(x: 1429, y: 15) } &&
         drop(.hidden, 6) == CGPoint(x: 1797, y: 15) && drop(.visible, 2) == CGPoint(x: 1883, y: 15) &&
         [0,3,4,5,7].allSatisfy { drop(.hidden, $0) == nil }
 }

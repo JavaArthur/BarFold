@@ -4,15 +4,18 @@ import BarFoldCore
 
 enum InteractionFailure: LocalizedError {
     case permission, postPermission, interrupted, stale, offscreen, creation, position, unconfirmed, fixed
+    case invalidRelease, expired
     var errorDescription: String? {
         switch self {
         case .permission: return "BarFold 尚未获得辅助功能权限。请在权限页重新检测。"
         case .postPermission: return "能读取图标，但系统尚未允许模拟鼠标操作。请在辅助功能中确认当前 BarFold 已开启，再重新检测。"
-        case .interrupted: return "检测到其他操作，已停止。请检查图标位置，松开鼠标后重试。"
-        case .stale: return "图标或分界线已变化，请刷新后再试。"
-        case .offscreen: return "这个图标仍在屏幕外。请先展开全部图标，或按住 Command 手动调整位置。"
+        case .invalidRelease: return "未确认松手操作。请在当前窗口直接拖放，无需按键。"
+        case .expired: return "核对图标位置超时，本次没有移动。"
+        case .interrupted: return "检测到其他操作，已停止本次移动。"
+        case .stale: return "未能核实图标或分区的当前位置。"
+        case .offscreen: return "这个图标不在可见范围内，无法确认它的位置。"
         case .creation: return "无法创建鼠标事件，请稍后再试。"
-        case .position: return "未确认移入目标分区。请查看刷新后的列表，或按住 ⌘ 在菜单栏拖动。部分系统图标位置固定。"
+        case .position: return "系统未确认这次移动，图标按实际位置显示。"
         case .unconfirmed: return "应用未及时响应，请查看菜单是否已经打开。"
         case .fixed: return "这个系统图标的位置固定，无法移动。"
         }
@@ -60,6 +63,7 @@ enum InteractionFailure: LocalizedError {
                   current.screen == source.screen else { throw InteractionFailure.stale }
             try await release.perform(from: source.point, to: destination)
         } else {
+            guard !StatusLayout.usesHostedBar else { throw InteractionFailure.stale }
             let source = try await target(item, layout: layout, section: item.section, verifyPointer: true)
             guard layout.pairedForMove, let divider = layout.dividerRect,
                   let destination = MenuGeometry.dropPoint(for: section, divider: divider,

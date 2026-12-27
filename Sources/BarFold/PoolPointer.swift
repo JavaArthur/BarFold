@@ -49,7 +49,7 @@ struct PoolPointer: NSViewRepresentable {
     let space: PoolSpace
     let onClick: () -> Void
     let onDrag: (CGPoint, ItemSection?) -> Void
-    let onFinish: (ItemSection?) -> Void
+    let onFinish: (ItemSection?, NSEvent?) -> Void
 
     func makeNSView(context: Context) -> PoolPointerView { PoolPointerView() }
 
@@ -72,7 +72,7 @@ final class PoolPointerView: NSView {
     private weak var space: PoolSpace?
     var onClick: () -> Void = {}
     var onDrag: (CGPoint, ItemSection?) -> Void = { _, _ in }
-    var onFinish: (ItemSection?) -> Void = { _ in }
+    var onFinish: (ItemSection?, NSEvent?) -> Void = { _, _ in }
 
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -111,7 +111,9 @@ final class PoolPointerView: NSView {
         self.start = nil
         isDragging = false
         if dragged {
-            onFinish(space?.locate(event.locationInWindow, in: window)?.1)
+            // Pass the actual mouse-up synchronously, before SwiftUI changes
+            // the view tree. NSApp.currentEvent can be an unrelated event.
+            onFinish(space?.locate(event.locationInWindow, in: window)?.1, event)
         } else if bounds.contains(convert(event.locationInWindow, from: nil)) {
             onClick()
         }
@@ -121,7 +123,7 @@ final class PoolPointerView: NSView {
         guard start != nil else { return }
         start = nil
         isDragging = false
-        onFinish(nil)
+        onFinish(nil, nil)
     }
 
     override func viewWillMove(toWindow newWindow: NSWindow?) {

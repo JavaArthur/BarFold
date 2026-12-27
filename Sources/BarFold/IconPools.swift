@@ -76,7 +76,7 @@ struct IconPools: View {
     var animate = true
     var placement: PlacementGuide?
     var pendingID: String?
-    var onPoolDrop: ((MenuItem, ItemSection) -> Void)?
+    var onPoolDrop: ((MenuItem, ItemSection, NSEvent) -> Void)?
     let onMove: (MenuItem, ItemSection) -> Void
     @PoolState private var pickerID: String?
     @PoolState private var space = PoolSpace()
@@ -279,11 +279,12 @@ struct IconPools: View {
                 PoolPointer(item: item, session: selection.session, space: space, onClick: pick) { point, zone in
                     focus.drag(from: item.section, over: zone, selection: selection)
                     lifted = (item.id, point)
-                } onFinish: { zone in
+                } onFinish: { zone, event in
                     endDrag()
                     let ref = IconReference(session: selection.session, id: item.id)
-                    guard let zone, let current = selection.resolve([ref], to: zone) else { return }
-                    (onPoolDrop ?? onMove)(current, zone)
+                    guard let zone, let event, let current = selection.resolve([ref], to: zone) else { return }
+                    if let onPoolDrop { onPoolDrop(current, zone, event) }
+                    else { onMove(current, zone) }
                 }
             }
             .onHover { inside in

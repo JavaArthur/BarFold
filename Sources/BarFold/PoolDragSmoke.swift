@@ -41,7 +41,7 @@ private final class PoolTestPanel: NSPanel {
         }
         defer { window.close() }
         window.setContentSize(size)
-        guard let content = window.contentView else { throw failure("missing preview content") }
+        guard var content = window.contentView else { throw failure("missing preview content") }
 
         func settle(_ seconds: TimeInterval) throws {
             content.layoutSubtreeIfNeeded()
@@ -56,8 +56,10 @@ private final class PoolTestPanel: NSPanel {
         guard content.bounds.size == size else { throw failure("expected \(size), got \(content.bounds.size)") }
 
         var eventNumber = 0
-        func drag(_ id: String = notesID, from source: ItemSection, into destination: ItemSection?, landing: NSPoint? = nil) throws {
-            let before = tiles(in: content)
+        @discardableResult
+        func drag(_ id: String = notesID, from source: ItemSection, into destination: ItemSection?,
+                  landing: NSPoint? = nil, captureOnly: Bool = false) throws -> NSEvent {
+            let before = views(PoolPointerView.self, in: content)
             let matches = before.filter { $0.itemID == id }
             guard matches.count == 1, let tile = matches.first, tile.section == source else {
                 throw failure("expected one \(id) in \(source), found \(matches.map(\.section)) among \(before.count) tiles")
@@ -73,6 +75,11 @@ private final class PoolTestPanel: NSPanel {
             let end: NSPoint
             if let landing {
                 end = landing
+            } else if captureOnly, let destination {
+                guard let zone = views(PoolMarkerView.self, in: content).first(where: { $0.section == destination }),
+                      content.bounds.contains(content.convert(center(zone), from: nil))
+                else { throw failure("missing visible drop zone in \(destination)") }
+                end = center(zone)
             } else if let destination {
                 guard let peer = before.first(where: { $0.section == destination && $0.itemID != id }) else {
                     throw failure("missing target in \(destination)")
@@ -84,7 +91,8 @@ private final class PoolTestPanel: NSPanel {
 
             var clicked = false
             eventNumber += 1
-            func send(_ type: NSEvent.EventType, _ point: NSPoint) throws {
+            @discardableResult
+            func send(_ type: NSEvent.EventType, _ point: NSPoint) throws -> NSEvent {
                 guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                     context: nil, eventNumber: eventNumber, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1)
@@ -92,13 +100,14 @@ private final class PoolTestPanel: NSPanel {
                 // SwiftUI may replace the closures during a drag. Capture clicks
                 // at dispatch time so a broken cancellation cannot open a popover.
                 hit.onClick = { clicked = true }
-                if windowDispatch { window.sendEvent(event); return }
+                if windowDispatch { window.sendEvent(event); return event }
                 switch type {
                 case .leftMouseDown: hit.mouseDown(with: event)
                 case .leftMouseDragged: hit.mouseDragged(with: event)
                 case .leftMouseUp: hit.mouseUp(with: event)
                 default: throw failure("unexpected event \(type)")
                 }
+                return event
             }
 
             let mid = NSPoint(x: (start.x + end.x) / 2, y: (start.y + end.y) / 2)
@@ -117,11 +126,11 @@ private final class PoolTestPanel: NSPanel {
                 guard let data = bitmap.representation(using: .png, properties: [:]) else { throw failure("missing PNG") }
                 try data.write(to: report.appendingPathComponent("pool-drag.png"))
             }
-            try send(.leftMouseUp, end)
+            let release = try send(.leftMouseUp, end)
             try settle(0.50)
-            let after = tiles(in: content)
+            let after = views(PoolPointerView.self, in: content)
             let placed = after.filter { $0.itemID == id }
-            let expected = destination ?? source
+            let expected = captureOnly ? source : (destination ?? source)
             if destination != source, let firstPeer, let fixedCenter,
                let peer = after.first(where: { $0.itemID == firstPeer.itemID }),
                center(peer) != fixedCenter {
@@ -130,6 +139,7 @@ private final class PoolTestPanel: NSPanel {
             guard !clicked, !hit.isDragging, before.count == after.count, placed.count == 1, placed.first?.section == expected else {
                 throw failure("\(id) \(source) → \(expected) at \(end) in \(size), got \(placed.map(\.section)), click=\(clicked)")
             }
+            return release
         }
 
         try drag(from: .visible, into: .hidden)
@@ -137,27 +147,55 @@ private final class PoolTestPanel: NSPanel {
         try drag(from: .alwaysHidden, into: .visible)
         try drag(from: .visible, into: nil)
         try drag(from: .visible, into: .visible)
-        let deep = tiles(in: content).filter { $0.section == .alwaysHidden }
+        let deep = views(PoolPointerView.self, in: content).filter { $0.section == .alwaysHidden }
         guard let original = deep.first else { throw failure("no items in last pool") }
         let landing = center(original)
         for id in deep.map(\.itemID) {
             try drag(id, from: .alwaysHidden, into: .visible)
         }
-        guard !tiles(in: content).contains(where: { $0.section == .alwaysHidden }) else {
+        guard !views(PoolPointerView.self, in: content).contains(where: { $0.section == .alwaysHidden }) else {
             throw failure("expected an empty destination")
         }
         try drag(from: .visible, into: .alwaysHidden, landing: landing)
         let route = windowDispatch ? "NSWindow.sendEvent" : "direct hit-view mouse methods"
         print("PASS hidden pool preview \(Int(size.width))×\(Int(size.height)) via \(route): Notes round trip, empty pool, outside and same-pool cancellation, no clicks")
+
+        // Exercise the settings views through the production drop callback
+        // boundary. Keep the fixture positions unchanged and never post input.
+        let model = AppModel(configURL: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
+                             testMode: true, offscreen: true)
+        model.items = IconPoolFixtures.make()
+        model.accessibilityGranted = true
+        model.postEventGranted = true
+        model.preferences.assistedPoolDrop = true
+        model.preferences.alwaysHiddenEnabled = true
+        for list in [false, true] {
+            var drops: [(MenuItem, ItemSection, NSEvent)] = []
+            content = NSHostingView(rootView: IconManager(model: model, startInList: list) {
+                drops.append(($0, $1, $2))
+            })
+            window.contentView = content
+            window.setContentSize(size)
+            try settle(0.12)
+            try drag(from: .visible, into: nil)
+            guard drops.isEmpty else { throw failure("cancelled settings drag reached drop handler") }
+            let release = try drag(from: .visible, into: .alwaysHidden, captureOnly: true)
+            guard drops.count == 1, let (item, section, event) = drops.first,
+                  item.id == notesID, item.section == .visible, section == .alwaysHidden,
+                  event.type == .leftMouseUp, event === release else {
+                throw failure("expected one original mouse-up in settings (list=\(list), drops=\(drops.count))")
+            }
+        }
+        print("PASS settings pools and list via \(route): one original release into always hidden, none outside")
     }
 
     private static func center(_ view: NSView) -> NSPoint {
         view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
     }
 
-    private static func tiles(in view: NSView) -> [PoolPointerView] {
-        if let tile = view as? PoolPointerView { return [tile] }
-        return view.subviews.flatMap { tiles(in: $0) }
+    private static func views<T: NSView>(_ type: T.Type, in view: NSView) -> [T] {
+        if let match = view as? T { return [match] }
+        return view.subviews.flatMap { views(type, in: $0) }
     }
 
     private static func failure(_ detail: String) -> NSError {

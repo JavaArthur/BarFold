@@ -59,10 +59,9 @@ import BarFoldCore
                 }
                 let session = UUID()
                 let reference = IconReference(session: session, id: model.items[0].id)
-                let decoded = try JSONDecoder().decode(IconReference.self, from: JSONEncoder().encode(reference))
-                guard decoded.resolve(in: Array(model.items.reversed()), session: session)?.id == reference.id,
-                      decoded.resolve(in: model.items, session: UUID()) == nil,
-                      decoded.resolve(in: Array(model.items.dropFirst()), session: session) == nil else {
+                guard reference.resolve(in: Array(model.items.reversed()), session: session)?.id == reference.id,
+                      reference.resolve(in: model.items, session: UUID()) == nil,
+                      reference.resolve(in: Array(model.items.dropFirst()), session: session) == nil else {
                     throw CocoaError(.coderInvalidValue)
                 }
                 model.mode = .allVisible
@@ -114,8 +113,7 @@ import BarFoldCore
                 guard updated.last?.id == moved.id, updated.first?.id == previous[1].id else {
                     throw CocoaError(.coderInvalidValue)
                 }
-                guard item.requiresManualPlacement(canPost: true, assistedRelease: false) == StatusLayout.usesHostedBar,
-                      !guide.isConfirmed(in: model.items), !guide.isConfirmed(in: [wrongOwner]),
+                guard !guide.isConfirmed(in: model.items), !guide.isConfirmed(in: [wrongOwner]),
                       !guide.isConfirmed(in: []), guide.isConfirmed(in: [moved]) else {
                     throw CocoaError(.coderInvalidValue)
                 }
@@ -144,6 +142,9 @@ import BarFoldCore
             do {
                 try await MenuBarGesture.run(from: start, to: end, origin: origin, canContinue: {
                     $0 == pointer && trace.count < cutoff
+                }, position: { point in
+                    pointer = point
+                    return point == start && trace.isEmpty
                 }, send: { step, point in
                     trace.append((step, point))
                     pointer = point
@@ -153,16 +154,40 @@ import BarFoldCore
                 guard cutoff < 14 else { throw CocoaError(.coderInvalidValue) }
             }
             if cutoff == 0 {
-                guard trace.isEmpty && restored.isEmpty else { throw CocoaError(.coderInvalidValue) }
+                guard trace.isEmpty && restored.isEmpty && pointer == origin else { throw CocoaError(.coderInvalidValue) }
                 continue
             }
             guard trace.first?.0 == .down, trace.first?.1 == start,
+                  cutoff <= 1 || trace[1].1.x == start.x - 6,
                   trace.last?.0 == .up, trace.last?.1 == trace.dropLast().last?.1,
                   trace.dropFirst().dropLast().allSatisfy({ $0.0 == .drag && $0.1.y == start.y }),
                   trace.count == min(14, cutoff + 1), cutoff < 14 || trace.last?.1 == end,
                   restored == (cutoff == 15 ? [origin] : []) else { throw CocoaError(.coderInvalidValue) }
         }
-        guard PoolRelease(editor: nil) == nil else { throw CocoaError(.coderInvalidValue) }
+        if StatusLayout.usesHostedBar {
+            guard let up = NSEvent.mouseEvent(with: .leftMouseUp, location: origin, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 0) else { throw CocoaError(.coderInvalidValue) }
+            var captures = 0
+            func capture(_ event: NSEvent) throws -> PoolRelease {
+                guard event === up else { throw CocoaError(.coderInvalidValue) }
+                captures += 1
+                return try PoolRelease(editor: nil, event: event)
+            }
+            guard case .guided = try PlacementMethod.resolve(drop: nil, assisted: true, canPost: true, capture: capture),
+                  case .guided = try PlacementMethod.resolve(drop: up, assisted: false, canPost: true, capture: capture)
+            else { throw CocoaError(.coderInvalidValue) }
+            do {
+                _ = try PlacementMethod.resolve(drop: up, assisted: true, canPost: false, capture: capture)
+                throw CocoaError(.coderInvalidValue)
+            } catch InteractionFailure.postPermission {}
+            do {
+                _ = try PlacementMethod.resolve(drop: up, assisted: true, canPost: true, capture: capture)
+                throw CocoaError(.coderInvalidValue)
+            } catch InteractionFailure.invalidRelease {}
+            guard captures == 1 else { throw CocoaError(.coderInvalidValue) }
+            print("PASS explicit drop captured once, missing access and invalid releases never fall back to manual placement")
+        }
         print("PASS in-memory drag, interrupted press/drag/release, no replay or late restore")
     }
 
@@ -203,16 +228,7 @@ import BarFoldCore
         var sample = PoolExamples()
         let start = sample.selection
         let source = sample.items[2]
-        let payload = IconReference(session: start.session, id: source.id)
-        let provider = NSItemProvider()
-        provider.register(payload)
-        let reference: IconReference = try await withCheckedThrowingContinuation { continuation in
-            _ = provider.loadTransferable(type: IconReference.self) { continuation.resume(with: $0) }
-        }
-        guard reference.id == source.id, reference.session == start.session else {
-            throw CocoaError(.coderInvalidValue)
-        }
-        print("PASS native drag item provider round trip")
+        let reference = IconReference(session: start.session, id: source.id)
         let other = IconReference(session: UUID(), id: source.id)
         let locked = IconSelection(items: sample.items, session: start.session, enabled: true, allowsPermanent: false)
         let busy = IconSelection(items: sample.items, session: start.session, enabled: false, allowsPermanent: true)

@@ -587,20 +587,27 @@ import BarFoldCore
         }
     }
 
-    func dropInPool(_ item: MenuItem, section: ItemSection) {
+    func dropInPool(_ item: MenuItem, section: ItemSection, event: NSEvent) {
         guard editorVisible, !testMode else { return }
-        let assist = StatusLayout.usesHostedBar && preferences.assistedPoolDrop && canMoveItems
-        let release = assist ? PoolRelease(editor: settingsWindow) : nil
-        moveItem(item, section: section, release: release)
+        moveItem(item, section: section, drop: event)
     }
 
-    func moveItem(_ item: MenuItem, section: ItemSection, release: PoolRelease? = nil) {
+    func moveItem(_ item: MenuItem, section: ItemSection, drop: NSEvent? = nil) {
         guard isArranging, catalogVisible, !layoutUnavailable, !operationInProgress,
               let current = items.first(where: { $0.id == item.id && $0.pid == item.pid }),
               current.section != section else { return }
         readPermissions()
         guard canChooseDestination, NSApp.isActive else { return }
         cancelPlacement()
+        let method: PlacementMethod
+        do {
+            method = try .resolve(drop: drop, assisted: preferences.assistedPoolDrop, canPost: canMoveItems) {
+                try PoolRelease(editor: settingsWindow, event: $0)
+            }
+        } catch {
+            dropNote = error.localizedDescription
+            return
+        }
         cancelDiscovery()
         operationInProgress = true
         pendingItemID = item.id
@@ -626,13 +633,26 @@ import BarFoldCore
                 }
                 guard catalogVisible, isArranging, NSApp.isActive else { throw InteractionFailure.stale }
                 if candidate.section != section {
-                    if candidate.requiresManualPlacement(canPost: canMoveItems,
-                        assistedRelease: release != nil && preferences.assistedPoolDrop) {
+                    switch method {
+                    case .guided:
                         guidePlacement(candidate, to: section)
                         return
+                    case .direct:
+                        try await interaction.move(candidate, to: section, layout: layout)
+                    case .assisted(let release):
+                        guard preferences.assistedPoolDrop else { throw InteractionFailure.interrupted }
+                        do {
+                            try await interaction.move(candidate, to: section, layout: layout, release: release)
+                        } catch InteractionFailure.position {
+                            // A reordering can invalidate the original AX handle.
+                            // Only a fresh match can confirm it. Never retry input.
+                            let expected = PlacementGuide(candidate, to: section)
+                            guard let found = await readCatalog(arranging: true),
+                                  expected.isConfirmed(in: found) else { throw InteractionFailure.position }
+                        }
                     }
-                    try await interaction.move(candidate, to: section, layout: layout, release: release)
                 }
+                if case .assisted = method { dropNote = "已移到「\(section.label)」。" }
                 if !editorVisible && !configurationLocked { message = "图标已移到「\(section.label)」。" }
             } catch {
                 readPermissions()

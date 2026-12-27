@@ -1,10 +1,19 @@
 import SwiftUI
 import BarFoldCore
 
-extension MenuItem {
-    // Clicks and keyboard selection never authorize a pointer gesture.
-    func requiresManualPlacement(canPost: Bool, assistedRelease: Bool) -> Bool {
-        StatusLayout.usesHostedBar && (!assistedRelease || axElement == nil || !canPost)
+enum PlacementMethod {
+    case direct
+    case guided
+    case assisted(PoolRelease)
+
+    // Only an explicit selection or an opted-out drop can enter the guide.
+    // An invalid or interrupted release must never turn into a selection.
+    @MainActor static func resolve(drop: NSEvent?, assisted: Bool, canPost: Bool,
+                                   capture: (NSEvent) throws -> PoolRelease) throws -> Self {
+        guard StatusLayout.usesHostedBar else { return .direct }
+        guard let drop, assisted else { return .guided }
+        guard canPost else { throw InteractionFailure.postPermission }
+        return .assisted(try capture(drop))
     }
 }
 

@@ -1,18 +1,12 @@
 import SwiftUI
-import UniformTypeIdentifiers
 import BarFoldCore
 
 private typealias IconState<Value> = SwiftUI.State<Value>
 
 // Both views use process-local references scoped to one editor session.
-struct IconReference: Codable, Transferable {
+struct IconReference {
     let session: UUID
     let id: String
-
-    static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: UTType(exportedAs: "cn.aichanning.barfold.menu-item", conformingTo: .data))
-            .visibility(.ownProcess)
-    }
 
     func resolve(in items: [MenuItem], session current: UUID) -> MenuItem? {
         guard session == current else { return nil }
@@ -24,14 +18,17 @@ struct IconManager: View {
     @ObservedObject var model: AppModel
     @IconState private var query = ""
     @IconState private var session = UUID()
-    @IconState private var targeted: ItemSection?
+    @IconState private var listSpace = PoolSpace()
+    @IconState private var lifted: (id: String, point: CGPoint)?
     @IconState private var showList: Bool
     @IconState private var focus = PoolFocus()
     @Environment(\.colorScheme) private var scheme
     private let column: CGFloat = 85
+    private let onDrop: (MenuItem, ItemSection, NSEvent) -> Void
 
-    init(model: AppModel, startInList: Bool = false) {
+    init(model: AppModel, startInList: Bool = false, onDrop: ((MenuItem, ItemSection, NSEvent) -> Void)? = nil) {
         self.model = model
+        self.onDrop = onDrop ?? { model.dropInPool($0, section: $1, event: $2) }
         _showList = IconState(initialValue: startInList)
     }
     private var ink: Color { scheme == .dark ? .mint : Color(red: 0.0, green: 0.41, blue: 0.37) }
@@ -76,7 +73,7 @@ struct IconManager: View {
                 } else {
                     IconPools(selection: selection(for: matches), focus: $focus, filtering: !query.isEmpty,
                               placement: model.placement, pendingID: model.pendingItemID,
-                              onPoolDrop: { model.dropInPool($0, section: $1) },
+                              onPoolDrop: onDrop,
                               onMove: { model.moveItem($0, section: $1) })
                 }
                 if model.canChooseDestination || model.layoutUnavailable {
@@ -87,6 +84,11 @@ struct IconManager: View {
                             LayoutNotice(model: model)
                         } else if let guide = model.placement {
                             PlacementNotice(model: model, guide: guide)
+                        } else if model.pendingItemID != nil {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text("正在移动图标…").font(.callout)
+                            }.frame(maxWidth: .infinity, alignment: .leading)
                         } else if let note = model.dropNote {
                             Label(note, systemImage: "info.circle").font(.callout)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -122,15 +124,16 @@ struct IconManager: View {
         .padding(.horizontal, 20).padding(.vertical, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: model.editorVisible) { _, open in
-            if !open { session = UUID(); query = ""; targeted = nil; focus = PoolFocus() }
+            if !open { session = UUID(); query = ""; endListDrag() }
         }
     }
 
     private var poolHint: String {
-        if showList { return "勾选分区，或拖到目标列" }
         if StatusLayout.usesHostedBar && model.preferences.assistedPoolDrop && model.canMoveItems {
+            if showList { return "拖动图标或名称到目标列松手。指针会短暂移到菜单栏，手动操作可中断。" }
             return "拖到目标区松手。指针会短暂移到菜单栏，手动操作可中断。"
         }
+        if showList { return "勾选分区，或按住图标和名称所在区域拖到目标列" }
         return "按住图标拖到目标区，亮起后松手"
     }
 
@@ -147,13 +150,8 @@ struct IconManager: View {
                             .foregroundStyle(.secondary).monospacedDigit()
                     }
                     .frame(width: column, height: 39)
-                    .background(targeted == section ? ink.opacity(0.19) : .clear)
+                    .background(focus.target == section ? ink.opacity(0.11) : .clear)
                     .contentShape(Rectangle())
-                    .dropDestination(for: IconReference.self) { refs, _ in
-                        drop(refs, into: section)
-                    } isTargeted: { over in
-                        if over { targeted = section } else if targeted == section { targeted = nil }
-                    }
                     .help(explanation(section))
                 }
             }.font(.callout)
@@ -165,7 +163,8 @@ struct IconManager: View {
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 0) {
+                    // Keep the original mouse-down view alive if the list scrolls.
+                    VStack(spacing: 0) {
                         ForEach(matches) { item in
                             row(item, selection: selection)
                             if item.id != matches.last?.id { Divider().padding(.leading, 43) }
@@ -174,9 +173,33 @@ struct IconManager: View {
                 }
             }
         }
+        // Each header and its visible column share a single stationary drop
+        // region. Scrolled-out rows cannot extend the hit area past the list.
+        .background(alignment: .trailing) {
+            HStack(spacing: 0) {
+                ForEach(ItemSection.allCases, id: \.self) { section in
+                    ink.opacity(focus.target == section ? 0.09 : 0).frame(width: column)
+                        .background(PoolMarker(space: listSpace, section: section))
+                }
+            }
+        }
+        .background(PoolMarker(space: listSpace))
         .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.09)))
+        .overlay(alignment: .topLeading) {
+            if let lifted, let item = matches.first(where: { $0.id == lifted.id }) {
+                PoolImage(item: item, size: 34)
+                    .shadow(color: .black.opacity(0.25), radius: 6, y: 3)
+                    .position(lifted.point)
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
+        .onChange(of: selection.enabled) { _, enabled in if !enabled { endListDrag() } }
+        .onChange(of: matches.map(\.id)) { _, ids in
+            if let lifted, !ids.contains(lifted.id) { endListDrag() }
+        }
+        .onDisappear { endListDrag() }
     }
 
     private var refresh: some View {
@@ -193,10 +216,18 @@ struct IconManager: View {
 
     private func row(_ item: MenuItem, selection: IconSelection) -> some View {
         HStack(spacing: 0) {
-            if movable {
-                identity(item).draggable(IconReference(session: session, id: item.id)) {
-                    identity(item).frame(width: 240, height: 42)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+            if selection.enabled {
+                identity(item).opacity(lifted?.id == item.id ? 0.35 : 1).overlay {
+                    PoolPointer(item: item, session: selection.session, space: listSpace, onClick: {}) { point, zone in
+                        focus.drag(from: item.section, over: zone, selection: selection)
+                        lifted = (item.id, point)
+                    } onFinish: { zone, event in
+                        endListDrag()
+                        let ref = IconReference(session: selection.session, id: item.id)
+                        guard showList, let zone, let event,
+                              let current = self.selection(for: filtered).resolve([ref], to: zone) else { return }
+                        onDrop(current, zone, event)
+                    }
                 }
             } else { identity(item) }
             ForEach(ItemSection.allCases, id: \.self) { section in
@@ -209,7 +240,6 @@ struct IconManager: View {
                         .font(.system(size: selected ? 18 : 15, weight: .medium))
                         .foregroundStyle(selected || guiding ? ink : Color.secondary.opacity(0.52))
                         .frame(width: column, height: 46)
-                        .background(targeted == section ? ink.opacity(0.09) : .clear)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -218,11 +248,6 @@ struct IconManager: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .help(selected ? "当前为\(section.label)" : explanation(section))
                 .disabled(!selection.accepts(section))
-                .dropDestination(for: IconReference.self) { refs, _ in
-                    drop(refs, into: section)
-                } isTargeted: { over in
-                    if over { targeted = section } else if targeted == section { targeted = nil }
-                }
             }
         }
     }
@@ -245,11 +270,9 @@ struct IconManager: View {
         .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 42)
         .contentShape(Rectangle()).help("\(item.appName) · \(item.title)")
     }
-    private func drop(_ refs: [IconReference], into section: ItemSection) -> Bool {
-        targeted = nil
-        guard let item = selection(for: filtered).resolve(refs, to: section) else { return false }
-        model.moveItem(item, section: section)
-        return true
+    private func endListDrag() {
+        lifted = nil
+        focus = PoolFocus()
     }
     private func explanation(_ section: ItemSection) -> String {
         switch section {

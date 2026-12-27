@@ -78,8 +78,10 @@ struct SettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 if page == .icons {
-                    Button("在菜单栏拖动") { model.beginManualArrangement() }
-                        .disabled(model.operationInProgress)
+                    if !(StatusLayout.usesHostedBar && model.preferences.assistedPoolDrop && model.canMoveItems) {
+                        Button("在菜单栏拖动") { model.beginManualArrangement() }
+                            .disabled(model.operationInProgress)
+                    }
                 } else {
                     Button("管理图标") { model.selectSettingsPage(.icons) }
                 }
@@ -132,7 +134,7 @@ struct SettingsView: View {
     @ViewBuilder private var controls: some View {
         section {
             if StatusLayout.usesHostedBar {
-                row("图标池单次拖放", detail: "跨区松手时短暂移动指针，完成后还原。手动操作可中断。") {
+                row("图标池单次拖放", detail: "图标池和列表均可直接拖放。松手后指针短暂移动并还原。") {
                     toggle("图标池单次拖放", \.assistedPoolDrop)
                 }
                 Divider()
