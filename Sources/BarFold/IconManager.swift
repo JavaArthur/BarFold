@@ -35,7 +35,7 @@ struct IconManager: View {
     private var filtered: [MenuItem] {
         model.items.filter { PaletteScope.matches(query, title: $0.title, appName: $0.appName) }
     }
-    private var movable: Bool { model.canChooseDestination && !model.operationInProgress && !model.layoutUnavailable }
+    private var movable: Bool { model.canChooseDestination && !model.configurationLocked && !model.operationInProgress && !model.layoutUnavailable }
     private func selection(for matches: [MenuItem]) -> IconSelection {
         IconSelection(items: matches, session: session, enabled: movable,
                       allowsPermanent: model.preferences.alwaysHiddenEnabled || !model.configurationLocked)
@@ -72,33 +72,12 @@ struct IconManager: View {
                     list(selection(for: matches))
                 } else {
                     IconPools(selection: selection(for: matches), focus: $focus, filtering: !query.isEmpty,
-                              placement: model.placement, pendingID: model.pendingItemID,
                               onPoolDrop: onDrop,
                               onMove: { model.moveItem($0, section: $1) })
                 }
                 if model.canChooseDestination || model.layoutUnavailable {
-                    // Keep the same space for guidance during and after a drop.
-                    // Resizing the board here can change the number of columns.
-                    ZStack {
-                        if model.layoutUnavailable {
-                            LayoutNotice(model: model)
-                        } else if let guide = model.placement {
-                            PlacementNotice(model: model, guide: guide)
-                        } else if model.pendingItemID != nil {
-                            HStack(spacing: 8) {
-                                ProgressView().controlSize(.small)
-                                Text("正在移动图标…").font(.callout)
-                            }.frame(maxWidth: .infinity, alignment: .leading)
-                        } else if let note = model.dropNote {
-                            Label(note, systemImage: "info.circle").font(.callout)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        } else {
-                            Label(poolHint, systemImage: "hand.draw")
-                                .font(.callout).foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    }
-                    .frame(height: 48)
+                    // Keep the board still when the sync status changes.
+                    groupingStatus.frame(height: 48)
                 }
             } else if model.refreshInProgress {
                 ProgressView("正在读取菜单栏…").controlSize(.small).frame(maxHeight: .infinity)
@@ -114,10 +93,11 @@ struct IconManager: View {
                 }.frame(maxHeight: .infinity)
             } else {
                 VStack(spacing: 10) {
-                    Text("也可以直接在菜单栏整理").font(.headline)
+                    Text("也可手动整理菜单栏").font(.headline)
                     ArrangementExample(permanent: model.preferences.alwaysHiddenEnabled, time: 4, playing: false,
                                        hover: model.preferences.hoverToExpand)
-                    Text("按住 ⌘ 拖动图标，无需授权。").font(.callout).foregroundStyle(.secondary)
+                    Button("手动整理…") { model.beginManualArrangement() }
+                        .help("无需授权，在菜单栏按住 ⌘ 拖动图标")
                 }.frame(maxWidth: 460, maxHeight: .infinity)
             }
         }
@@ -128,13 +108,32 @@ struct IconManager: View {
         }
     }
 
-    private var poolHint: String {
-        if StatusLayout.usesHostedBar && model.preferences.assistedPoolDrop && model.canMoveItems {
-            if showList { return "拖动图标或名称到目标列松手。指针会短暂移到菜单栏，手动操作可中断。" }
-            return "拖到目标区松手。指针会短暂移到菜单栏，手动操作可中断。"
+    @ViewBuilder private var groupingStatus: some View {
+        if model.layoutUnavailable {
+            LayoutNotice(model: model)
+        } else {
+            let needsConnection = StatusLayout.usesHostedBar && !model.layoutAccessGranted
+            let hint = showList ? "拖到目标列或勾选分区，自动保存。" : "拖到目标区松手即保存，也可点选分区。"
+            HStack(spacing: 12) {
+                if let note = model.dropNote, !note.isEmpty {
+                    Label(note, systemImage: "info.circle").lineLimit(2).help(note)
+                } else {
+                    Label {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(hint)
+                            if needsConnection { Text("当前仅保存到 BarFold，连接后可同步到系统菜单栏。").font(.caption) }
+                            else if model.items.contains(where: \.localOnly) {
+                                Text("带 ⓘ 的图标仅在 BarFold 内分组。点选当前分区可同步。").font(.caption)
+                            }
+                        }
+                    } icon: {
+                        Image(systemName: "hand.draw")
+                    }.foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if needsConnection { LayoutConnectionButton(model: model) }
+            }.font(.callout)
         }
-        if showList { return "勾选分区，或按住图标和名称所在区域拖到目标列" }
-        return "按住图标拖到目标区，亮起后松手"
     }
 
     private func list(_ selection: IconSelection) -> some View {
@@ -232,19 +231,18 @@ struct IconManager: View {
             } else { identity(item) }
             ForEach(ItemSection.allCases, id: \.self) { section in
                 let selected = item.section == section
-                let guiding = model.placement?.id == item.id && model.placement?.destination == section
                 Button {
                     model.moveItem(item, section: section)
                 } label: {
-                    Image(systemName: selected ? "checkmark.circle.fill" : guiding ? "arrow.down.circle" : "circle")
+                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                         .font(.system(size: selected ? 18 : 15, weight: .medium))
-                        .foregroundStyle(selected || guiding ? ink : Color.secondary.opacity(0.52))
+                        .foregroundStyle(selected ? ink : Color.secondary.opacity(0.52))
                         .frame(width: column, height: 46)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(item.title)，\(section.label)")
-                .accessibilityValue(selected ? "已选择" : guiding ? "等待在菜单栏拖动" : "未选择")
+                .accessibilityValue(selected ? "已选择" : "未选择")
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .help(selected ? "当前为\(section.label)" : explanation(section))
                 .disabled(!selection.accepts(section))
@@ -265,7 +263,10 @@ struct IconManager: View {
                 }
             }
             Spacer(minLength: 2)
-            if model.pendingItemID == item.id { ProgressView().controlSize(.small) }
+            if item.localOnly {
+                Image(systemName: "info.circle").foregroundStyle(.secondary)
+                    .help("仅在 BarFold 内分组。点选当前分区可同步。")
+            }
         }
         .padding(.horizontal, 12).frame(maxWidth: .infinity, minHeight: 42)
         .contentShape(Rectangle()).help("\(item.appName) · \(item.title)")

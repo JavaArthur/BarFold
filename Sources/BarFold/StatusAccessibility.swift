@@ -70,7 +70,7 @@ enum StatusAccessibility {
 
     /// Fetch geometry, identity and text in one IPC round trip per extra.
     /// Unsupported attributes can be AXError objects in a successful reply.
-    static func snapshot(of element: AXUIElement, pid: pid_t) -> (id: String, rect: CGRect, title: String?)? {
+    static func snapshot(of element: AXUIElement, pid: pid_t) -> (id: String, rect: CGRect, title: String?, identifier: String?)? {
         let keys = [kAXPositionAttribute, kAXSizeAttribute, kAXIdentifierAttribute,
                     kAXTitleAttribute, kAXDescriptionAttribute, kAXHelpAttribute]
         var response: CFArray?
@@ -86,7 +86,7 @@ enum StatusAccessibility {
         let id = identity(of: element, pid: pid, identifier: values[2] as? String ?? "")
         let title = values.dropFirst(3).lazy.compactMap { ($0 as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first { !$0.isEmpty }
-        return (id, rect, title)
+        return (id, rect, title, values[2] as? String)
     }
 
     static func rect(of element: AXUIElement) -> CGRect? {
@@ -105,13 +105,22 @@ enum StatusAccessibility {
     }
 
     static func hit(_ target: AXUIElement, at rect: CGRect) -> Bool {
+        hitElement(target, at: rect) != nil
+    }
+
+    static func identifier(at rect: CGRect, for target: AXUIElement) -> String? {
+        guard let element = hitElement(target, at: rect) else { return nil }
+        return attribute(kAXIdentifierAttribute, of: element) as? String
+    }
+
+    private static func hitElement(_ target: AXUIElement, at rect: CGRect) -> AXUIElement? {
         var result: AXUIElement?
         guard AXUIElementCopyElementAtPosition(AXUIElementCreateSystemWide(), Float(rect.midX), Float(rect.midY),
-                                               &result) == .success, let result else { return false }
-        if CFEqual(result, target) { return true }
+                                               &result) == .success, let result else { return nil }
+        if CFEqual(result, target) { return result }
         // A menu extra may expose its image or label as the hit-tested child.
         AXUIElementSetMessagingTimeout(result, 0.08)
-        guard let parent = element(attribute(kAXParentAttribute, of: result)) else { return false }
-        return CFEqual(parent, target)
+        guard let parent = element(attribute(kAXParentAttribute, of: result)) else { return nil }
+        return CFEqual(parent, target) ? result : nil
     }
 }

@@ -74,8 +74,6 @@ struct IconPools: View {
     @Binding var focus: PoolFocus
     var filtering = false
     var animate = true
-    var placement: PlacementGuide?
-    var pendingID: String?
     var onPoolDrop: ((MenuItem, ItemSection, NSEvent) -> Void)?
     let onMove: (MenuItem, ItemSection) -> Void
     @PoolState private var pickerID: String?
@@ -149,8 +147,6 @@ struct IconPools: View {
         let color = section.poolColor(dark)
         let entries = selection.items.filter { $0.section == section }
         let active = focus.target == section && selection.accepts(section)
-        let waiting = placement?.destination == section
-        let ghost = waiting ? selection.items.first { $0.id == placement?.id && $0.section != section } : nil
         let shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
         return GeometryReader { area in
             let compact = area.size.height < 156 || area.size.width < 285
@@ -164,13 +160,13 @@ struct IconPools: View {
                         .monospacedDigit().padding(.horizontal, 7).frame(height: 20)
                         .background(color.opacity(0.12), in: Capsule())
                     Spacer(minLength: 3)
-                    Text(active ? "松开放入" : waiting ? "等待放置" : section.poolHint)
-                        .font(.system(size: 12, weight: active || waiting ? .semibold : .regular))
-                        .foregroundStyle(active || waiting ? color : Color.primary.opacity(dark ? 0.68 : 0.62))
+                    Text(active ? "松手保存" : section.poolHint)
+                        .font(.system(size: 12, weight: active ? .semibold : .regular))
+                        .foregroundStyle(active ? color : Color.primary.opacity(dark ? 0.68 : 0.62))
                 }
                 .foregroundStyle(color).lineLimit(1)
                 .padding(.horizontal, inset).padding(.top, compact ? 10 : 15)
-                if entries.isEmpty && ghost == nil {
+                if entries.isEmpty {
                     HStack(spacing: 7) {
                         Image(systemName: selection.accepts(section) ? "plus.circle.dashed" : "lock")
                         Text(filtering ? "无匹配图标" : selection.accepts(section) ? "拖到这里" : "暂无图标")
@@ -179,7 +175,7 @@ struct IconPools: View {
                     .opacity(active ? 0 : 1)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else {
-                    tiles(entries, ghost: ghost, color: color).padding(.horizontal, compact ? 6 : 12)
+                    tiles(entries, color: color).padding(.horizontal, compact ? 6 : 12)
                 }
             }
             .frame(width: area.size.width, height: area.size.height)
@@ -189,9 +185,9 @@ struct IconPools: View {
                 .animation(highlight, value: active))
             .clipShape(shape)
             .overlay {
-                shape.strokeBorder(color.opacity(active ? 0.98 : waiting ? 0.68 : dark ? 0.24 : 0.17),
-                                   style: StrokeStyle(lineWidth: active || waiting ? 2 : 1,
-                                                      dash: (waiting || (entries.isEmpty && !active)) ? [6, 5] : []))
+                shape.strokeBorder(color.opacity(active ? 0.98 : dark ? 0.24 : 0.17),
+                                   style: StrokeStyle(lineWidth: active ? 2 : 1,
+                                                      dash: entries.isEmpty && !active ? [6, 5] : []))
                     .allowsHitTesting(false)
             }
             .shadow(color: color.opacity(active ? 0.26 : 0), radius: 14, y: 2)
@@ -202,10 +198,10 @@ struct IconPools: View {
         }
     }
 
-    private func tiles(_ entries: [MenuItem], ghost: MenuItem?, color: Color) -> some View {
-        let count = entries.count + (ghost == nil ? 0 : 1)
+    private func tiles(_ entries: [MenuItem], color: Color) -> some View {
+        let count = entries.count
         return GeometryReader { frame in
-            // Size slots from the viewport alone. Appending a pending icon or
+            // Size slots from the viewport alone. Appending an icon or
             // crossing a row boundary must not rescale or recenter its peers.
             let compact = frame.size.height < 134
             let columns = max(1, Int(frame.size.width / (compact ? 56 : 76)))
@@ -217,21 +213,10 @@ struct IconPools: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(0..<rows, id: \.self) { row in
                         let start = row * columns
-                        let end = min(count, start + columns)
                         HStack(spacing: 0) {
                             ForEach(entries.dropFirst(start).prefix(columns)) { item in
                                 tile(item, side: side, height: rowHeight, accent: color)
                                     .zIndex(focus.hovered == item.id ? 2 : 0)
-                            }
-                            if let ghost, end == count {
-                                PoolImage(item: ghost, size: min(side, rowHeight) * 0.80)
-                                    .opacity(0.50)
-                                    .overlay {
-                                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                                            .stroke(color, style: StrokeStyle(lineWidth: 1.6, dash: [4, 3]))
-                                    }
-                                    .frame(width: side, height: rowHeight)
-                                    .accessibilityLabel("\(ghost.title)，等待在菜单栏放置")
                             }
                         }
                         .zIndex(entries.dropFirst(start).prefix(columns).contains(where: { $0.id == focus.hovered }) ? 1 : 0)
@@ -248,7 +233,6 @@ struct IconPools: View {
     @ViewBuilder private func tile(_ item: MenuItem, side: CGFloat, height: CGFloat, accent: Color) -> some View {
         let highlighted = focus.hovered == item.id
         let size = min(56, min(side, height) * 0.84)
-        let pending = placement?.id == item.id || pendingID == item.id
         let content = ZStack {
             if highlighted {
                 Circle().fill(RadialGradient(colors: [accent.opacity(0.4), accent.opacity(0)],
@@ -257,9 +241,9 @@ struct IconPools: View {
             PoolImage(item: item, size: size)
                 .shadow(color: .black.opacity(highlighted ? 0.24 : 0.09), radius: highlighted ? 6 : 2, y: highlighted ? 5 : 1)
                 .overlay(alignment: .bottomTrailing) {
-                    if pending {
-                        Image(systemName: "arrow.up.forward.circle.fill").font(.system(size: 16, weight: .medium))
-                            .symbolRenderingMode(.palette).foregroundStyle(.white, accent)
+                    if item.localOnly {
+                        Image(systemName: "info.circle.fill").font(.system(size: 15))
+                            .symbolRenderingMode(.palette).foregroundStyle(.white, Color.secondary)
                     }
                 }
                 .scaleEffect(highlighted && !reduceMotion ? 1.14 : 1)
@@ -295,7 +279,7 @@ struct IconPools: View {
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(.isButton)
             .accessibilityLabel("\(item.poolName)，\(item.section.label)")
-            .accessibilityHint("按住拖到另一个分区，或打开分区选择")
+            .accessibilityHint("拖到另一个分区，或点选分区，自动保存")
             .accessibilityAction { pick() }
             .popover(isPresented: Binding(get: { pickerID == item.id }, set: { open in
                 if !open && pickerID == item.id { pickerID = nil }
@@ -307,19 +291,20 @@ struct IconPools: View {
                         Button {
                             pickerID = nil
                             let ref = IconReference(session: selection.session, id: item.id)
-                            if let live = selection.resolve([ref], to: destination) { onMove(live, destination) }
+                            if current && item.localOnly { onMove(item, destination) }
+                            else if let live = selection.resolve([ref], to: destination) { onMove(live, destination) }
                         } label: {
                             HStack(spacing: 9) {
                                 Image(systemName: destination.poolSymbol)
                                     .frame(width: 18).foregroundStyle(destination.poolColor(dark))
-                                Text(destination.label)
+                                Text(current && item.localOnly ? "\(destination.label) · 同步" : destination.label)
                                 Spacer()
                                 if current { Image(systemName: "checkmark") }
                             }
                             .padding(.horizontal, 8).frame(height: 27).contentShape(Rectangle())
                         }
                         .buttonStyle(.borderless)
-                        .disabled(current || !selection.accepts(destination))
+                        .disabled((current && !item.localOnly) || !selection.accepts(destination))
                     }
                 }.frame(width: 172).padding(10)
             }

@@ -9,11 +9,17 @@ struct MenuItem: Identifiable {
     var title: String
     let appName: String
     let rect: CGRect
-    let section: ItemSection
+    var section: ItemSection
     var image: NSImage?
     var isScreenshot = false
     var axElement: AXUIElement?
     var window: StatusWindow?
+    var bundleID: String?
+    var identifier: String?
+    var ruleKey: String?
+    var systemSection: ItemSection?
+    var physicalSection: ItemSection { systemSection ?? section }
+    var localOnly: Bool { section != physicalSection }
 }
 
 // Control Center can host another application's icon. Keep its window identity
@@ -40,19 +46,10 @@ struct StatusWindow {
         self.title = title
     }
 
-    func currentRect(verifyPointer: Bool = false) -> CGRect? {
+    func currentRect() -> CGRect? {
         guard let info = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
               let current = info.compactMap(StatusWindow.init).first(where: { $0.id == id && $0.pid == pid })
         else { return nil }
-        if verifyPointer {
-            let center = CGPoint(x: current.rect.midX, y: current.rect.midY)
-            guard let above = CGWindowListCopyWindowInfo([.optionOnScreenAboveWindow, .excludeDesktopElements], id) as? [[String: Any]],
-                  !above.contains(where: { value in
-                      guard let bounds = value[kCGWindowBounds as String] as? NSDictionary,
-                            let frame = CGRect(dictionaryRepresentation: bounds) else { return false }
-                      return frame.contains(center)
-                  }) else { return nil }
-        }
         return current.rect
     }
 }
@@ -98,7 +95,7 @@ final class ItemCatalog {
                                   includeAlwaysHidden: includeAlwaysHidden, excluding: excluding)
         }
 
-        let systemHosts = ["com.apple.controlcenter", "com.apple.systemuiserver"]
+        let systemHosts = ["com.apple.controlcenter", "com.apple.systemuiserver", "com.apple.MenuBarAgent"]
         var hosts = Set<pid_t>()
         func distinct(_ items: [MenuItem]) -> [MenuItem] {
             let indices = CatalogPolicy.preferredIndices(items.map { ($0.id, $0.rect, hosts.contains($0.pid)) })
@@ -127,9 +124,15 @@ final class ItemCatalog {
                                                         hit: StatusAccessibility.hit(element, at: snapshot.rect)) else { continue }
                     let app = NSRunningApplication(processIdentifier: owner)
                     let name = app?.localizedName ?? "未知应用"
+                    // A Control Center proxy may omit the identifier present
+                    // on its hit-tested child (clock, Wi-Fi, etc).
+                    let identifier = hostPIDs.contains(owner)
+                        ? StatusAccessibility.identifier(at: snapshot.rect, for: element) ?? snapshot.identifier
+                        : snapshot.identifier
                     items.append(MenuItem(id: snapshot.id, pid: owner, title: snapshot.title ?? name,
                                           appName: name, rect: snapshot.rect, section: section,
-                                          image: app?.icon, axElement: element))
+                                          image: app?.icon, axElement: element,
+                                          bundleID: app?.bundleIdentifier, identifier: identifier))
                 }
                 return items
             }
@@ -174,14 +177,31 @@ final class ItemCatalog {
             let name = app?.localizedName ?? info[kCGWindowOwnerName as String] as? String ?? "未知应用"
             results.append(MenuItem(id: "window:\(window.pid):\(window.id)", pid: window.pid,
                                     title: window.title.isEmpty ? name : window.title, appName: name,
-                                    rect: window.rect, section: section, image: app?.icon, window: window))
+                                    rect: window.rect, section: section, image: app?.icon, window: window,
+                                    bundleID: app?.bundleIdentifier))
         }
 
         // Native windows discovered after a host AX proxy also take precedence.
         results = distinct(results).sorted { $0.rect.minX < $1.rect.minX }
+        let keys = SectionRules.keys(for: results.map { ($0.bundleID, $0.identifier) })
+        for i in results.indices {
+            results[i].ruleKey = keys[i]
+            if results[i].bundleID == "com.apple.TextInputMenuAgent" {
+                results[i].image = NSImage(systemSymbolName: "keyboard", accessibilityDescription: "输入法")
+                if results[i].title == results[i].appName { results[i].title = "输入法" }
+            }
+        }
         var unknown = 0
         for index in results.indices where hosts.contains(results[index].pid) {
-            if results[index].title == results[index].appName {
+            let module = results[index].identifier?.lowercased()
+            let moduleLabels = ["com.apple.menuextra.wifi": "Wi-Fi", "com.apple.menuextra.clock": "时钟",
+                                "com.apple.menuextra.controlcenter": "控制中心"]
+            if let module, let label = moduleLabels[module] {
+                results[index].title = label
+                if let name = Self.systemSymbol(for: label) {
+                    results[index].image = NSImage(systemSymbolName: name, accessibilityDescription: label)
+                }
+            } else if results[index].title == results[index].appName {
                 unknown += 1
                 results[index].title = "待识别图标 \(unknown)"
             } else if let name = Self.systemSymbol(for: results[index].title),
@@ -197,6 +217,7 @@ final class ItemCatalog {
     static func systemSymbol(for title: String) -> String? {
         let normalized = title.lowercased().replacingOccurrences(of: "‑", with: "-")
         let names = [
+            ("clock", ["时钟", "clock"]),
             ("wifi", ["wi-fi", "wifi", "无线局域网"]),
             ("speaker.wave.2", ["声音", "音量", "sound", "volume"]),
             ("bolt", ["电池", "battery"]),

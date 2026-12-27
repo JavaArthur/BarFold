@@ -77,12 +77,7 @@ struct SettingsView: View {
                 Text("v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                if page == .icons {
-                    if !(StatusLayout.usesHostedBar && model.preferences.assistedPoolDrop && model.canMoveItems) {
-                        Button("在菜单栏拖动") { model.beginManualArrangement() }
-                            .disabled(model.operationInProgress)
-                    }
-                } else {
+                if page != .icons {
                     Button("管理图标") { model.selectSettingsPage(.icons) }
                 }
                 Button(page == .icons ? "完成并收起" : model.preferences.setupCompleted || model.configurationLocked ? "关闭" : "完成设置") { model.finishSetup() }
@@ -99,13 +94,13 @@ struct SettingsView: View {
         VStack(spacing: 14) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 5) {
-                    Text(manual ? "正在整理菜单栏" : "隐藏不常用的图标")
+                    Text(manual ? "正在手动整理" : "手动整理菜单栏")
                         .font(.title3.weight(.semibold))
                     Text(model.preferences.alwaysHiddenEnabled ? "按住 ⌘ 拖到两条线之间，松手后点「完成」。" : "按住 ⌘ 拖到「← 折叠」左边，松手后点「完成」。")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
-                Button(manual ? "完成并折叠" : "开始整理") { model.toggleManualArrangement() }
+                Button(manual ? "完成并折叠" : "开始手动整理") { model.toggleManualArrangement() }
                     .buttonStyle(.borderedProminent).controlSize(.large)
                     .disabled(model.operationInProgress)
             }
@@ -123,22 +118,16 @@ struct SettingsView: View {
                 timePicker("自动收起", \.autoCollapseSeconds, choices: [0, 1, 3, 5, 8, 15, 30])
             }
             Divider()
-            row("始终隐藏（虚线）", detail: model.preferences.alwaysHiddenEnabled ? "仅整理时显示虚线和它左边的图标" : "开启后，点「开始整理」就能看到虚线") {
+            row("始终隐藏（虚线）", detail: model.preferences.alwaysHiddenEnabled ? "仅整理时显示虚线和它左边的图标" : "开启后，手动整理时可见虚线") {
                 toggle("始终隐藏", \.alwaysHiddenEnabled)
             }
         }.disabled(model.configurationLocked)
-        Text("按住 ⇧ 点击 BarFold 也能开始整理。整理时会一直展开。")
+        Text("按住 ⇧ 点击 BarFold 也能开始手动整理。整理时会一直展开。")
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     @ViewBuilder private var controls: some View {
         section {
-            if StatusLayout.usesHostedBar {
-                row("图标池单次拖放", detail: "图标池和列表均可直接拖放。松手后指针短暂移动并还原。") {
-                    toggle("图标池单次拖放", \.assistedPoolDrop)
-                }
-                Divider()
-            }
             row("点击入口", detail: "按住 ⌥ 点击始终打开图标面板") {
                 Picker("点击入口", selection: binding(\.primaryAction)) {
                     Text("展开或折叠").tag(PrimaryAction.fold)
@@ -172,8 +161,19 @@ struct SettingsView: View {
 
     @ViewBuilder private var permissions: some View {
         AccessNotice(model: model)
+        if StatusLayout.usesHostedBar {
+            section {
+                row("系统菜单栏同步（可选）", detail: "首次连接只需选择 com.apple.MenuBar.plist，无需完全磁盘访问权限。") {
+                    if model.layoutAccessGranted {
+                        Label("已连接", systemImage: "checkmark.circle.fill").foregroundStyle(.green).fixedSize()
+                    } else {
+                        LayoutConnectionButton(model: model)
+                    }
+                }.padding(.vertical, 6)
+            }
+        }
         section {
-            row("屏幕录制（可选）", detail: "只为独立窗口生成缩略图，分区和移动无需开启") {
+            row("屏幕录制（可选）", detail: "只为独立窗口生成缩略图，分组无需开启") {
                 permission("屏幕录制", granted: model.screenGranted, request: model.requestScreenshots)
             }
             Divider()
@@ -182,7 +182,7 @@ struct SettingsView: View {
                     .disabled(!model.screenGranted || model.configurationLocked)
             }
         }
-        Text("返回 BarFold 会自动检测授权。系统可能将多个图标合并到同一窗口，此时显示应用图标。按住 ⌘ 在菜单栏拖动无需额外权限。")
+        Text("返回 BarFold 会自动检测授权。系统将多个图标合并到同一窗口时，BarFold 显示应用图标。")
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 

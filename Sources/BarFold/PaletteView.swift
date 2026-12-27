@@ -48,8 +48,6 @@ struct PaletteView: View {
             }
             if model.layoutUnavailable && !model.items.isEmpty {
                 LayoutNotice(model: model).padding(.horizontal, 8)
-            } else if let guide = model.placement, !model.layoutUnavailable {
-                PlacementNotice(model: model, guide: guide).padding(.horizontal, 8)
             }
             if !model.message.isEmpty { notice }
             Divider()
@@ -130,10 +128,11 @@ struct PaletteView: View {
             }
             if model.isArranging {
                 HStack(spacing: 12) {
-                    Button { model.beginManualArrangement() } label: {
-                        Label("去菜单栏整理", systemImage: "menubar.arrow.up.rectangle")
+                    if StatusLayout.usesHostedBar && !model.layoutAccessGranted {
+                        LayoutConnectionButton(model: model)
+                    } else {
+                        Text("选择分区后自动保存").foregroundStyle(.secondary)
                     }
-                    .buttonStyle(.link)
                     Spacer()
                     permanentToggle
                 }.controlSize(.small)
@@ -191,20 +190,16 @@ struct PaletteView: View {
     }
 
     @ViewBuilder private var guide: some View {
-        Text(model.accessibilityGranted ? "暂未识别到图标" : "直接在菜单栏隐藏图标")
+        Text(model.accessibilityGranted ? "暂未识别到图标" : "开启辅助功能后即可管理图标")
             .font(.title3.weight(.semibold))
         Text(model.accessibilityGranted
              ? "检查分界线的位置，确认其他菜单栏工具没有隐藏图标，再按 ⌘R 刷新。"
-             : "点「去菜单栏整理」，按住 ⌘ 拖动图标，松手后点「完成」。")
+             : "可在图标池中拖放，也可在列表里勾选分区。")
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
-        ArrangementExample(permanent: model.preferences.alwaysHiddenEnabled, time: 4, playing: false, hover: model.preferences.hoverToExpand)
-            .frame(maxWidth: 460)
         HStack(spacing: 16) {
-            Button("去菜单栏整理") { model.beginManualArrangement() }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.large)
-                .help("收起面板，保持菜单栏展开，按住 ⌘ 拖动图标")
+            Button("手动整理…") { model.beginManualArrangement() }
+                .help("无需授权，在菜单栏按住 ⌘ 拖动图标")
             if !model.accessibilityGranted || model.isArranging { permanentToggle }
         }.padding(.top, 3)
     }
@@ -292,7 +287,7 @@ struct PaletteView: View {
             } else if !model.isArranging {
                 Button("整理全部图标…") { model.toggleArrangement() }
             } else {
-                Button("去菜单栏整理") { model.beginManualArrangement() }
+                Button("手动整理…") { model.beginManualArrangement() }
             }
         }
         .disabled(model.operationInProgress || model.layoutUnavailable)
@@ -302,7 +297,7 @@ struct PaletteView: View {
         ForEach(ItemSection.allCases, id: \.self) { section in
             if section != .alwaysHidden || canShowPermanent {
                 Button("移到\(section.label)") { model.moveItem(item, section: section) }
-                    .disabled(item.section == section || !model.accessibilityGranted)
+                    .disabled((item.section == section && !item.localOnly) || !model.accessibilityGranted)
             }
         }
     }

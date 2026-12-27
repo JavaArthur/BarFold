@@ -127,31 +127,6 @@ check("macOS 27 split blockers fit with padding and together occupy most of the 
 let divider = CGRect(x: 800, y: 0, width: 22, height: 24)
 let permanent = CGRect(x: 500, y: 0, width: 22, height: 24)
 let screen = CGRect(x: 0, y: 0, width: 1920, height: 1080)
-check("a hosted pool drop targets the requested label even when the other spacer has split") {
-    func slot(_ x: Int, _ width: Int) -> CGRect { CGRect(x: x, y: 0, width: width, height: 30) }
-    let slots = [slot(1426,100), slot(1526,34), slot(1560,38), slot(1598,16),
-                 slot(1794,76), slot(1870,16), slot(1886,44), slot(2285,72)]
-    guard let layout = CatalogLayout(divider: slots[4], always: slots[0], requiresAlways: true,
-                                     control: slots[7], pads: [slots[5], slots[3]]) else { return false }
-    let display = CGRect(x: 0, y: 0, width: 2560, height: 1440)
-    func drop(_ section: ItemSection, _ index: Int) -> CGPoint? {
-        layout.hostedDropPoint(for: section, source: CGPoint(x: slots[index].midX, y: 15), slots: slots, screen: display)
-    }
-    return [1, 2, 6].allSatisfy { drop(.alwaysHidden, $0) == CGPoint(x: 1429, y: 15) } &&
-        drop(.hidden, 6) == CGPoint(x: 1797, y: 15) && drop(.visible, 2) == CGPoint(x: 1883, y: 15) &&
-        [0,3,4,5,7].allSatisfy { drop(.hidden, $0) == nil }
-}
-check("no pointer drag with a stale, overlapping, unverified or missing system slot") {
-    let source = CGRect(x: 850, y: 0, width: 32, height: 24)
-    let control = CGRect(x: 920, y: 0, width: 40, height: 24)
-    guard let layout = CatalogLayout(divider: divider, always: nil, requiresAlways: false, control: control)
-    else { return false }
-    let cases = [[source], [divider], [divider, source, source.offsetBy(dx: 5, dy: 0)],
-                 [divider, source.offsetBy(dx: 6, dy: 0)], [divider, divider, source]]
-    let point = CGPoint(x: source.midX, y: source.midY)
-    return cases.allSatisfy { layout.hostedDropPoint(for: .hidden, source: point, slots: $0, screen: screen) == nil } &&
-        layout.hostedDropPoint(for: .alwaysHidden, source: point, slots: [source,divider], screen: screen) == nil
-}
 check("two icons dropped between the always label and its helper stay in the folded pool") {
     func slot(_ left: Int, _ right: Int) -> CGRect {
         CGRect(x: left, y: 0, width: right - left, height: 30)
@@ -279,26 +254,6 @@ check("missing host preserves older discovery and hidden-section privacy behavio
         !CatalogPolicy.shouldListExtra(icon, hostedFrames: [], requireHitWithoutHost: true, hit: false) &&
         CatalogPolicy.shouldListExtra(icon, hostedFrames: [], requireHitWithoutHost: true, hit: true)
 }
-check("drop points lie across the requested boundaries even for narrow or empty hidden sections") {
-    func point(_ section: ItemSection, always: CGRect? = permanent) -> CGPoint? {
-        MenuGeometry.dropPoint(for: section, divider: divider, alwaysDivider: always, screen: screen)
-    }
-    let adjacent = permanent.offsetBy(dx: divider.minX - permanent.maxX, dy: 0)
-    return point(.visible) == CGPoint(x: 825, y: 12) && point(.alwaysHidden) == CGPoint(x: 497, y: 12) &&
-        point(.hidden, always: nil) == CGPoint(x: 797, y: 12) &&
-        point(.hidden, always: adjacent) == CGPoint(x: 800, y: 12) &&
-        point(.hidden, always: adjacent.offsetBy(dx: -2, dy: 0)) == CGPoint(x: 799, y: 12)
-}
-check("drops reject missing, reversed or misaligned dividers and off-screen destinations") {
-    func point(_ section: ItemSection, at line: CGRect = divider, always: CGRect? = nil) -> CGPoint? {
-        MenuGeometry.dropPoint(for: section, divider: line, alwaysDivider: always, screen: screen)
-    }
-    return point(.alwaysHidden) == nil && point(.hidden, at: permanent, always: divider) == nil &&
-        point(.hidden, always: permanent.offsetBy(dx: 0, dy: 8)) == nil &&
-        point(.visible, at: divider.offsetBy(dx: 1098, dy: 0)) == nil &&
-        point(.hidden, at: divider.offsetBy(dx: -800, dy: 0)) == nil &&
-        point(.visible, at: divider.offsetBy(dx: -802, dy: 0)) == nil
-}
 let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
 defer { try? FileManager.default.removeItem(at: temp) }
@@ -334,21 +289,15 @@ check("v0.1 configuration migrates without changing existing choices") {
     var old = Preferences(); old.autoCollapseSeconds = 15; old.alwaysHiddenEnabled = true; old.shortcutKeyCode = 46
     old.hoverToExpand = true
     var object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(old)) as! [String: Any]
-    for key in ["primaryAction", "palettePinned", "paletteAutoRefresh", "shortcutDisplayKey", "hoverDelay", "assistedPoolDrop"] {
+    for key in ["primaryAction", "palettePinned", "paletteAutoRefresh", "shortcutDisplayKey", "hoverDelay", "sectionRules"] {
         object.removeValue(forKey: key)
     }
     let migrated = try JSONDecoder().decode(Preferences.self, from: JSONSerialization.data(withJSONObject: object))
-    return migrated == old && migrated.hoverDelay == 0.4 && !migrated.assistedPoolDrop &&
+    return migrated == old && migrated.hoverDelay == 0.4 && migrated.sectionRules.isEmpty &&
         migrated.primaryAction == .fold && migrated.paletteAutoRefresh && !migrated.palettePinned
 }
-check("assisted pool drops default to off and persist an explicit opt-in") {
-    let url = temp.appendingPathComponent("assisted-drop.json")
-    var preferences = Preferences()
-    guard !preferences.assistedPoolDrop else { return false }
-    preferences.assistedPoolDrop = true
-    try PreferencesStore(url: url).save(preferences)
-    return try PreferencesStore(url: url).load().assistedPoolDrop
-}
+checkSectionRules()
+checkMenuOrder()
 check("new options and custom shortcut persist together") {
     var value = Preferences(); value.primaryAction = .palette; value.palettePinned = true; value.paletteAutoRefresh = false
     value.hoverToExpand = true; value.hoverDelay = 0.75

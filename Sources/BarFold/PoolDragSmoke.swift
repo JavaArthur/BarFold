@@ -166,8 +166,6 @@ private final class PoolTestPanel: NSPanel {
                              testMode: true, offscreen: true)
         model.items = IconPoolFixtures.make()
         model.accessibilityGranted = true
-        model.postEventGranted = true
-        model.preferences.assistedPoolDrop = true
         model.preferences.alwaysHiddenEnabled = true
         for list in [false, true] {
             var drops: [(MenuItem, ItemSection, NSEvent)] = []

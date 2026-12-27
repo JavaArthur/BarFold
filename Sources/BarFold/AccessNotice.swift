@@ -36,8 +36,8 @@ struct AccessNotice: View {
                         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
                     }.buttonStyle(.link).help("在 Finder 中显示当前运行的 BarFold")
                 }
-            } else if StatusLayout.usesHostedBar || !model.canMoveItems {
-                Text("按住 ⌘ 在菜单栏拖动图标即可调整位置，无需额外授权。")
+            } else {
+                Text("可以在 BarFold 中查找图标、打开菜单和保存分组。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 10) {
@@ -48,13 +48,25 @@ struct AccessNotice: View {
                 Button("重新检测") { model.recheckPermissions() }
                     .disabled(model.refreshInProgress || model.operationInProgress)
                 Spacer(minLength: 0)
-                if !model.canChooseDestination {
-                    Button(model.accessibilityGranted ? "请求移动权限" : "列表里没有？请求授权") { model.requestAccessibility() }
+                if !model.accessibilityGranted {
+                    Button("列表里没有？请求授权") { model.requestAccessibility() }
                         .buttonStyle(.link).help("请 macOS 发起授权请求")
                 }
             }.controlSize(.regular)
         }
         .padding(16).frame(maxWidth: .infinity, alignment: .leading)
         .background(color.opacity(0.075), in: RoundedRectangle(cornerRadius: 12))
+    }
+}
+
+struct LayoutConnectionButton: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        Button("连接系统菜单栏…") { model.chooseMenuBarLayout() }
+            .controlSize(.regular)
+            .fixedSize()
+            .disabled(model.operationInProgress)
+            .help("选择 com.apple.MenuBar.plist，允许 BarFold 同步你调整的图标位置")
     }
 }

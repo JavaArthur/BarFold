@@ -53,13 +53,13 @@ public struct Preferences: Codable, Equatable {
     public var primaryAction: PrimaryAction = .fold
     public var palettePinned = false
     public var paletteAutoRefresh = true
-    public var assistedPoolDrop = false
+    public var sectionRules: [String: ItemSection] = [:]
     public var shortcutDisplayKey: String? = nil
     public init() {}
     private enum CodingKeys: String, CodingKey {
         case version, autoCollapseSeconds, launchCollapsed, alwaysHiddenEnabled, hoverToExpand, thumbnailsEnabled
         case shortcutEnabled, shortcutKeyCode, shortcutModifiers, setupCompleted
-        case hoverDelay, primaryAction, palettePinned, paletteAutoRefresh, shortcutDisplayKey, assistedPoolDrop
+        case hoverDelay, primaryAction, palettePinned, paletteAutoRefresh, shortcutDisplayKey, sectionRules
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -78,7 +78,7 @@ public struct Preferences: Codable, Equatable {
         primaryAction = try c.decodeIfPresent(PrimaryAction.self, forKey: .primaryAction) ?? .fold
         palettePinned = try c.decodeIfPresent(Bool.self, forKey: .palettePinned) ?? false
         paletteAutoRefresh = try c.decodeIfPresent(Bool.self, forKey: .paletteAutoRefresh) ?? true
-        assistedPoolDrop = try c.decodeIfPresent(Bool.self, forKey: .assistedPoolDrop) ?? false
+        sectionRules = try c.decodeIfPresent([String: ItemSection].self, forKey: .sectionRules) ?? [:]
         shortcutDisplayKey = try c.decodeIfPresent(String.self, forKey: .shortcutDisplayKey)
     }
     public func validated() throws -> Preferences {

@@ -17,7 +17,7 @@ import BarFoldCore
             ("后台助手", "gearshape", .alwaysHidden)
         ]
         try await verifyPoolInteractions()
-        try await verifyAssistedDrop()
+        try GroupingSmoke.run(directory: directory)
         try await verifyCatalogRecovery(model)
         try PoolDragSmoke.run(report: directory)
         for small in [false, true] {
@@ -36,7 +36,6 @@ import BarFoldCore
                 model.mode = .expanded
                 model.items = []
                 model.accessibilityGranted = false
-                model.postEventGranted = false
                 try preview("access", SettingsView(model: model, initialPage: .icons), settings)
                 try preview("general", SettingsView(model: model, initialPage: .general), settings)
                 model.preferences.setupCompleted = true
@@ -66,11 +65,12 @@ import BarFoldCore
                 }
                 model.mode = .allVisible
                 try preview("readonly", SettingsView(model: model, initialPage: .icons), settings)
-                model.postEventGranted = true
-                model.preferences.assistedPoolDrop = true
                 let previous = model.items
                 model.items = IconPoolFixtures.make()
                 try preview("icons", SettingsView(model: model, initialPage: .icons), settings)
+                model.items[0].systemSection = .hidden
+                try preview("local-only", SettingsView(model: model, initialPage: .icons), settings)
+                model.items[0].systemSection = nil
                 model.applyCatalog(nil)
                 try preview("layout-retained", SettingsView(model: model, initialPage: .icons), settings)
                 model.applyCatalog([])
@@ -87,9 +87,8 @@ import BarFoldCore
                              rect: .zero, section: .hidden, image: item.image)
                 }
                 let crowded = IconSelection(items: all, session: session, enabled: true, allowsPermanent: true)
-                @MainActor func pools(_ state: PoolFocus, _ board: IconSelection,
-                                      _ pending: PlacementGuide? = nil) -> some View {
-                    IconPools(selection: board, focus: .constant(state), placement: pending, onMove: { _, _ in })
+                @MainActor func pools(_ state: PoolFocus, _ board: IconSelection) -> some View {
+                    IconPools(selection: board, focus: .constant(state), onMove: { _, _ in })
                         .padding(10).background(Color(nsColor: .windowBackgroundColor))
                 }
                 try preview("hover", pools(PoolFocus(hovered: notes.id), selection), sizes)
@@ -100,27 +99,14 @@ import BarFoldCore
                 }
                 try preview("drop", pools(PoolFocus(target: .hidden), selection), sizes)
                 try preview("crowded", pools(PoolFocus(), crowded), sizes)
-                try preview("waiting", pools(PoolFocus(), selection, PlacementGuide(notes, to: .alwaysHidden)), sizes)
                 try preview("preview", PoolPreview(), NSSize(width: settings.width, height: small ? 435 : 555))
                 model.items = previous
                 let item = model.items[0]
-                let guide = PlacementGuide(item, to: .visible)
-                let wrongOwner = MenuItem(id: item.id, pid: 123, title: item.title, appName: item.appName,
-                                          rect: item.rect, section: .visible)
                 let moved = MenuItem(id: item.id, pid: item.pid, title: item.title, appName: item.appName,
                                      rect: item.rect, section: .visible)
                 let updated = AppModel.editorOrder([moved] + previous.dropFirst(), previous: previous)
                 guard updated.last?.id == moved.id, updated.first?.id == previous[1].id else {
                     throw CocoaError(.coderInvalidValue)
-                }
-                guard !guide.isConfirmed(in: model.items), !guide.isConfirmed(in: [wrongOwner]),
-                      !guide.isConfirmed(in: []), guide.isConfirmed(in: [moved]) else {
-                    throw CocoaError(.coderInvalidValue)
-                }
-                for section in ItemSection.allCases {
-                    let hint = PlacementGuide(item, to: section)
-                    try preview("placement-\(section.rawValue)", PlacementNotice(model: model, guide: hint)
-                        .background(Color(nsColor: .windowBackgroundColor)), NSSize(width: settings.width - 44, height: 94))
                 }
                 try preview("granted", SettingsView(model: model, initialPage: .permissions), settings)
                 model.mode = .expanded
@@ -129,66 +115,7 @@ import BarFoldCore
                 try preview("arrange", PaletteView(model: model), palette)
             }
         }
-        print("PASS drag identity, stale sessions, removed items and confirmed placement")
-    }
-
-    private static func verifyAssistedDrop() async throws {
-        let origin = CGPoint(x: 530, y: 450)
-        let start = CGPoint(x: 1930, y: 15), end = CGPoint(x: 1429, y: 15)
-        for cutoff in [0, 1, 6, 13, 14, 15] {
-            var trace: [(MenuBarGesture.Step, CGPoint)] = []
-            var restored: [CGPoint] = []
-            var pointer = origin
-            do {
-                try await MenuBarGesture.run(from: start, to: end, origin: origin, canContinue: {
-                    $0 == pointer && trace.count < cutoff
-                }, position: { point in
-                    pointer = point
-                    return point == start && trace.isEmpty
-                }, send: { step, point in
-                    trace.append((step, point))
-                    pointer = point
-                }, restore: { restored.append($0) })
-                guard cutoff >= 14 else { throw CocoaError(.coderInvalidValue) }
-            } catch InteractionFailure.interrupted {
-                guard cutoff < 14 else { throw CocoaError(.coderInvalidValue) }
-            }
-            if cutoff == 0 {
-                guard trace.isEmpty && restored.isEmpty && pointer == origin else { throw CocoaError(.coderInvalidValue) }
-                continue
-            }
-            guard trace.first?.0 == .down, trace.first?.1 == start,
-                  cutoff <= 1 || trace[1].1.x == start.x - 6,
-                  trace.last?.0 == .up, trace.last?.1 == trace.dropLast().last?.1,
-                  trace.dropFirst().dropLast().allSatisfy({ $0.0 == .drag && $0.1.y == start.y }),
-                  trace.count == min(14, cutoff + 1), cutoff < 14 || trace.last?.1 == end,
-                  restored == (cutoff == 15 ? [origin] : []) else { throw CocoaError(.coderInvalidValue) }
-        }
-        if StatusLayout.usesHostedBar {
-            guard let up = NSEvent.mouseEvent(with: .leftMouseUp, location: origin, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
-                eventNumber: 1, clickCount: 1, pressure: 0) else { throw CocoaError(.coderInvalidValue) }
-            var captures = 0
-            func capture(_ event: NSEvent) throws -> PoolRelease {
-                guard event === up else { throw CocoaError(.coderInvalidValue) }
-                captures += 1
-                return try PoolRelease(editor: nil, event: event)
-            }
-            guard case .guided = try PlacementMethod.resolve(drop: nil, assisted: true, canPost: true, capture: capture),
-                  case .guided = try PlacementMethod.resolve(drop: up, assisted: false, canPost: true, capture: capture)
-            else { throw CocoaError(.coderInvalidValue) }
-            do {
-                _ = try PlacementMethod.resolve(drop: up, assisted: true, canPost: false, capture: capture)
-                throw CocoaError(.coderInvalidValue)
-            } catch InteractionFailure.postPermission {}
-            do {
-                _ = try PlacementMethod.resolve(drop: up, assisted: true, canPost: true, capture: capture)
-                throw CocoaError(.coderInvalidValue)
-            } catch InteractionFailure.invalidRelease {}
-            guard captures == 1 else { throw CocoaError(.coderInvalidValue) }
-            print("PASS explicit drop captured once, missing access and invalid releases never fall back to manual placement")
-        }
-        print("PASS in-memory drag, interrupted press/drag/release, no replay or late restore")
+        print("PASS drag identity, stale sessions, removed items and stable ordering")
     }
 
     private static func verifyCatalogRecovery(_ model: AppModel) async throws {

@@ -83,7 +83,7 @@ import BarFoldCore
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     // Only inspect our own buttons. No desktop capture or accessibility access.
                     print("mode=\(model.mode.rawValue) rehideTimer=\(model.collapseTimerActive) hoverMonitor=\(model.hoverMonitorActive)")
-                    print("accessibility=\(model.accessibilityGranted) postEvents=\(model.postEventGranted) thumbnailsAllowed=\(model.screenGranted)")
+                    print("accessibility=\(model.accessibilityGranted) layoutConnected=\(model.layoutAccessGranted) thumbnailsAllowed=\(model.screenGranted)")
                     for item in [model.layout.control, model.layout.divider, model.layout.permanent].compactMap({ $0 }) {
                         guard let button = item.button, let window = button.window else {
                             print("missing status button")
