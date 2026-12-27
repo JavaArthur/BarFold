@@ -19,6 +19,14 @@ public enum CatalogPolicy {
         abs(lhs.midX - rhs.midX) < 3 && abs(lhs.midY - rhs.midY) < 3
     }
 
+    /// AX can retain a previous frame after an icon moves. A live hosted slot
+    /// or a direct hit suffices. Without a host, preserve the older visibility rule.
+    public static func shouldListExtra(_ rect: CGRect, hostedFrames: [CGRect],
+                                       requireHitWithoutHost: Bool, hit: @autoclosure () -> Bool) -> Bool {
+        if hostedFrames.isEmpty { return !requireHitWithoutHost || hit() }
+        return hostedFrames.contains { samePosition($0, rect) } || hit()
+    }
+
     /// Prefer the owner over a matching host proxy. Two system processes can
     /// also report the same hosted button with distinct AX identifiers.
     public static func preferredIndices(_ candidates: [(id: String, rect: CGRect, isHost: Bool)]) -> [Int] {

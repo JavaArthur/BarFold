@@ -9,10 +9,9 @@ struct AccessNotice: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: model.canMoveItems ? "checkmark.circle.fill" : "hand.raised")
+                Image(systemName: model.accessibilityGranted ? "checkmark.circle.fill" : "hand.raised")
                     .foregroundStyle(color)
-                Text(model.canMoveItems ? "已获图标读取和移动权限" : model.accessibilityGranted ?
-                     "可读取，尚未获得移动权限" : "当前版本的辅助功能授权尚未生效")
+                Text(model.accessibilityGranted ? "已获菜单栏图标读取权限" : "当前版本尚未获得图标读取权限")
                     .font(.headline)
                 Spacer(minLength: 0)
                 if let date = model.permissionCheckedAt {
@@ -20,24 +19,36 @@ struct AccessNotice: View {
                         .foregroundStyle(.secondary).font(.caption)
                 }
             }
-            if !model.canMoveItems {
-                Text("在「辅助功能」中开启 BarFold。已开启？先点「重新检测」。更新后仍无效，可移除旧条目，重新添加下方的应用。")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if !model.accessibilityGranted {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("在「隐私与安全性 → 辅助功能」中开启 BarFold。部分版本称为「设备控制和数据访问」。")
+                    if model.permissionCheckedAt != nil {
+                        Text("更新后若应用签名变更，旧授权可能失效。请核对当前版本和路径。")
+                    }
+                }.font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 8) {
+                    if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                        Text("v\(version)").foregroundStyle(.secondary).font(.caption)
+                    }
                     Text(path).lineLimit(1).truncationMode(.middle).font(.callout.monospaced()).textSelection(.enabled)
+                        .help(path)
                     Button("定位应用") {
                         NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL])
                     }.buttonStyle(.link).help("在 Finder 中显示当前运行的 BarFold")
                 }
+            } else if StatusLayout.usesHostedBar || !model.canMoveItems {
+                Text("按住 ⌘ 在菜单栏拖动图标即可调整位置，无需额外授权。")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 10) {
-                if !model.canMoveItems {
-                    Button("打开辅助功能") { model.openAccessibilitySettings() }
+                if !model.accessibilityGranted {
+                    Button("打开系统设置") { model.openAccessibilitySettings() }
                         .buttonStyle(.borderedProminent)
                 }
                 Button("重新检测") { model.recheckPermissions() }
+                    .disabled(model.refreshInProgress || model.operationInProgress)
                 Spacer(minLength: 0)
-                if !model.canMoveItems {
+                if !model.canChooseDestination {
                     Button(model.accessibilityGranted ? "请求移动权限" : "列表里没有？请求授权") { model.requestAccessibility() }
                         .buttonStyle(.link).help("请 macOS 发起授权请求")
                 }

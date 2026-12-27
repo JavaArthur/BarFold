@@ -65,6 +65,22 @@ import BarFoldCore
                 try preview("readonly", SettingsView(model: model, initialPage: .icons), settings)
                 model.postEventGranted = true
                 try preview("icons", SettingsView(model: model, initialPage: .icons), settings)
+                let item = model.items[0]
+                let guide = PlacementGuide(item, to: .visible)
+                let wrongOwner = MenuItem(id: item.id, pid: 123, title: item.title, appName: item.appName,
+                                          rect: item.rect, section: .visible)
+                let moved = MenuItem(id: item.id, pid: item.pid, title: item.title, appName: item.appName,
+                                     rect: item.rect, section: .visible)
+                guard item.needsNativeDrag(canPost: true) == StatusLayout.usesHostedBar,
+                      !guide.isConfirmed(in: model.items), !guide.isConfirmed(in: [wrongOwner]),
+                      !guide.isConfirmed(in: []), guide.isConfirmed(in: [moved]) else {
+                    throw CocoaError(.coderInvalidValue)
+                }
+                for section in ItemSection.allCases {
+                    let hint = PlacementGuide(item, to: section)
+                    try preview("placement-\(section.rawValue)", PlacementNotice(model: model, guide: hint)
+                        .background(Color(nsColor: .windowBackgroundColor)), NSSize(width: settings.width - 44, height: 94))
+                }
                 try preview("granted", SettingsView(model: model, initialPage: .permissions), settings)
                 model.mode = .expanded
                 try preview("palette", PaletteView(model: model), palette)
@@ -72,7 +88,7 @@ import BarFoldCore
                 try preview("arrange", PaletteView(model: model), palette)
             }
         }
-        print("PASS drag identity, stale sessions and removed items")
+        print("PASS drag identity, stale sessions, removed items and confirmed placement")
     }
 
     private static func render<V: View>(_ view: V, size: NSSize, dark: Bool, to url: URL) throws {

@@ -17,7 +17,8 @@ final class StatusLayout {
     private let dividerActions = StatusActions()
     private let actions = StatusActions()
     private let prefix: String
-    private let split = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
+    static let usesHostedBar = ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27
+    private let split = StatusLayout.usesHostedBar
 
     init(prefix: String = "BarFold", defaults: UserDefaults = .standard) {
         self.prefix = prefix
@@ -95,20 +96,21 @@ final class StatusLayout {
             if let item, item.length != length { item.length = length }
         }
         let manual = mode == .manual
+        let showTargets = manual || (split && mode == .allVisible)
         func display(_ item: NSStatusItem?, hidden: Bool, deep: Bool) {
             guard let item, let button = item.button else { return }
             let destination = permanent == nil ? "「← 折叠」左边" : "两条线之间"
             let help = deep ? "按住 ⌘ 拖到「始终隐藏」左边，以后只在整理时显示" :
-                manual ? "按住 ⌘ 拖到\(destination)，日常展开时可见" : "点击开始整理，按住 ⌘ 拖动图标"
+                showTargets ? "按住 ⌘ 拖到\(destination)，日常展开时可见" : "点击开始整理，按住 ⌘ 拖动图标"
             button.toolTip = hidden ? nil : help
             button.setAccessibilityLabel(help)
             // In manual mode these are drop landmarks. An exploratory click must not end the session.
-            button.action = manual || hidden ? nil : #selector(StatusActions.clicked(_:))
+            button.action = showTargets || hidden ? nil : #selector(StatusActions.clicked(_:))
             button.isEnabled = !hidden
-            button.title = manual ? (deep ? "← 始终隐藏" : "← 折叠") : ""
-            button.imagePosition = manual ? .imageTrailing : .imageOnly
-            button.image = hidden ? nil : BrandIcon.separator(permanent: deep, compact: manual)
-            resize(item, hidden ? width : manual ? (deep ? 84 : 60) : 22)
+            button.title = showTargets ? (deep ? "← 始终隐藏" : "← 折叠") : ""
+            button.imagePosition = showTargets ? .imageTrailing : .imageOnly
+            button.image = hidden ? nil : BrandIcon.separator(permanent: deep, compact: showTargets)
+            resize(item, hidden ? width : showTargets ? (deep ? 84 : 60) : 22)
         }
         resize(dividerPad, mode == .collapsed ? width : 0)
         display(divider, hidden: mode == .collapsed, deep: false)

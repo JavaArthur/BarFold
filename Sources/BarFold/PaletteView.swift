@@ -46,6 +46,9 @@ struct PaletteView: View {
                     }
                 }
             }
+            if let guide = model.placement {
+                PlacementNotice(model: model, guide: guide).padding(.horizontal, 8)
+            }
             if !model.message.isEmpty { notice }
             Divider()
             footer
@@ -224,7 +227,7 @@ struct PaletteView: View {
                 .help("打开 BarFold 设置")
             Spacer(minLength: 6)
             if !model.accessibilityGranted {
-                Text("授权后可查找、打开和移动图标").font(.caption).foregroundStyle(.secondary)
+                Text("授权后可查找和打开图标").font(.caption).foregroundStyle(.secondary)
                 Button("检查授权") { model.showSettings(page: .permissions) }
             } else if model.items.isEmpty {
                 arrangementButton.disabled(model.operationInProgress)
@@ -251,7 +254,7 @@ struct PaletteView: View {
                         Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                     Spacer(minLength: 4)
-                    if !model.isArranging || !model.canMoveItems {
+                    if !model.isArranging || !model.canChooseDestination {
                         Label(item.section.label, systemImage: item.section.symbol)
                             .font(.callout)
                             .foregroundStyle(item.section == .hidden ? Color.teal : Color.secondary)
@@ -264,7 +267,7 @@ struct PaletteView: View {
             .buttonStyle(.plain)
             .help("\(item.appName) · \(item.title)")
             .accessibilityLabel("打开 \(item.title)，\(item.section.label)")
-            if model.isArranging && model.canMoveItems {
+            if model.isArranging && model.canChooseDestination {
                 Menu(item.section.label) { destinations(for: item) }
                     .frame(width: 110)
                     .help("移动到其他分区")
@@ -280,7 +283,7 @@ struct PaletteView: View {
         .accessibilityAddTraits(selected ? .isSelected : [])
         .onHover { if $0 { selection = item.id } }
         .contextMenu {
-            if model.isArranging && model.canMoveItems {
+            if model.isArranging && model.canChooseDestination {
                 destinations(for: item)
             } else if !model.isArranging {
                 Button("整理全部图标…") { model.toggleArrangement() }

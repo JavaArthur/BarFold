@@ -60,7 +60,13 @@ import BarFoldDesign
             model.setMode(.collapsed); await settle()
             record("both sections fold without losing control", !visible(item) && !visible(deep) && controlVisible)
             model.setMode(.allVisible); await settle()
-            record("arrange reveals both sections", model.layout.divider.length == 22 && model.layout.permanent?.length == 22)
+            let labelled = StatusLayout.usesHostedBar
+            record("arrange reveals both sections", model.layout.divider.length == (labelled ? 60 : 22) &&
+                   model.layout.permanent?.length == (labelled ? 84 : 22))
+            if labelled {
+                record("hosted menu bar marks both destinations", model.layout.divider.button?.title == "← 折叠" &&
+                       model.layout.permanent?.button?.title == "← 始终隐藏")
+            }
             record("arrange restores both native fixtures", visible(item) && visible(deep))
             model.updatePreferences { $0.alwaysHiddenEnabled = false }
             record("disabled permanent divider removed", model.layout.permanent == nil)

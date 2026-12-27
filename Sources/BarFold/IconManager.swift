@@ -32,7 +32,7 @@ struct IconManager: View {
     private var filtered: [MenuItem] {
         model.items.filter { PaletteScope.matches(query, title: $0.title, appName: $0.appName) }
     }
-    private var movable: Bool { model.canMoveItems && !model.operationInProgress }
+    private var movable: Bool { model.canChooseDestination && !model.operationInProgress }
     private func accepts(_ section: ItemSection) -> Bool {
         movable && (section != .alwaysHidden || model.preferences.alwaysHiddenEnabled || !model.configurationLocked)
     }
@@ -40,7 +40,7 @@ struct IconManager: View {
     var body: some View {
         let matches = filtered
         VStack(spacing: 12) {
-            if !model.canMoveItems { AccessNotice(model: model) }
+            if !model.canChooseDestination { AccessNotice(model: model) }
             if !model.items.isEmpty {
                 HStack(spacing: 12) {
                     HStack(spacing: 6) {
@@ -98,9 +98,14 @@ struct IconManager: View {
                 .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.09)))
-                if model.canMoveItems {
-                    Text("点选一列，或把图标拖到列名上。折叠项展开时可见，始终隐藏项只在整理时显示。")
+                if let guide = model.placement {
+                    PlacementNotice(model: model, guide: guide)
+                } else if model.canChooseDestination {
+                    Text(matches.contains(where: { $0.needsNativeDrag(canPost: model.postEventGranted) })
+                         ? "点选或拖到目标列。系统托管的图标还需按提示在菜单栏按住 ⌘ 拖动，松手后自动核对。"
+                         : "点选一列，或把图标拖到列名上。折叠项展开时可见，始终隐藏项只在整理时显示。")
                         .font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             } else if model.refreshInProgress {
@@ -151,19 +156,20 @@ struct IconManager: View {
             } else { identity(item) }
             ForEach(ItemSection.allCases, id: \.self) { section in
                 let selected = item.section == section
+                let guiding = model.placement?.id == item.id && model.placement?.destination == section
                 Button {
                     model.moveItem(item, section: section)
                 } label: {
-                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                    Image(systemName: selected ? "checkmark.circle.fill" : guiding ? "arrow.down.circle" : "circle")
                         .font(.system(size: selected ? 18 : 15, weight: .medium))
-                        .foregroundStyle(selected ? ink : Color.secondary.opacity(0.52))
+                        .foregroundStyle(selected || guiding ? ink : Color.secondary.opacity(0.52))
                         .frame(width: column, height: 46)
                         .background(targeted == section ? ink.opacity(0.09) : .clear)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("\(item.title)，\(section.label)")
-                .accessibilityValue(selected ? "已选择" : "未选择")
+                .accessibilityValue(selected ? "已选择" : guiding ? "等待在菜单栏拖动" : "未选择")
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .help(selected ? "当前为\(section.label)" : explanation(section))
                 .disabled(!accepts(section))

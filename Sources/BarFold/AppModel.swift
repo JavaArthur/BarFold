@@ -15,11 +15,14 @@ import BarFoldCore
     @Published private(set) var editorVisible = false
     @Published private(set) var settingsPage = SettingsView.Page.icons
     @Published private(set) var pendingItemID: String?
+    @Published private(set) var placement: PlacementGuide?
+    private var placementWatch: Task<Void, Never>?
     @Published private(set) var permissionCheckedAt: Date?
     private var permissionWatch: Task<Void, Never>?
     private var beforeEditor: FoldMode?
     private var catalogVisible: Bool { editorVisible || paletteVisible }
     var canMoveItems: Bool { accessibilityGranted && postEventGranted }
+    var canChooseDestination: Bool { accessibilityGranted && (postEventGranted || StatusLayout.usesHostedBar) }
     var controlExclusions: [CGRect] {
         guard let frame = layout.control.button?.window?.frame else { return [] }
         return [StatusLayout.quartzRect(frame)]
@@ -92,6 +95,7 @@ import BarFoldCore
     }
     func start() { if !preferences.setupCompleted && !testMode && mode != .manual { showSettings() } }
     func setMode(_ next: FoldMode) {
+        if next != .allVisible { cancelPlacement() }
         pendingRestore = nil
         fold.set(next)
         mode = next
@@ -189,6 +193,7 @@ import BarFoldCore
             layout.enablePermanent(next.alwaysHiddenEnabled)
             paletteWindow?.level = next.palettePinned ? .floating : .normal
             if old.alwaysHiddenEnabled != next.alwaysHiddenEnabled {
+                cancelPlacement()
                 checkLayout()
                 if catalogVisible && !operationInProgress { reloadAfterLayout() }
             } else if old.thumbnailsEnabled != next.thumbnailsEnabled && catalogVisible {
@@ -294,6 +299,7 @@ import BarFoldCore
         accessibilityGranted = ax
         postEventGranted = events
         screenGranted = screen
+        if !ax { cancelPlacement() }
         return true
     }
     func recheckPermissions() {
@@ -319,7 +325,7 @@ import BarFoldCore
     }
     func requestAccessibility() {
         readPermissions()
-        guard !canMoveItems else { recheckPermissions(); return }
+        guard !canChooseDestination else { recheckPermissions(); return }
         if !accessibilityGranted { ItemCatalog.requestAccessibility() }
         else { _ = CGRequestPostEventAccess() }
         watchPermissions()
@@ -362,6 +368,7 @@ import BarFoldCore
     }
     private func finishEditor() {
         guard editorVisible else { return }
+        cancelPlacement()
         editorVisible = false
         cancelDiscovery()
         items.removeAll()
@@ -479,6 +486,9 @@ import BarFoldCore
             } else {
                 self.items = found
             }
+            if let guide = self.placement, guide.isConfirmed(in: found) {
+                self.cancelPlacement()
+            }
             guard self.preferences.thumbnailsEnabled, self.screenGranted else { return }
             let images = await self.catalog.thumbnails(for: found)
             guard !Task.isCancelled, version == self.refreshVersion else { return }
@@ -492,6 +502,7 @@ import BarFoldCore
     }
     func activateItem(_ item: MenuItem) {
         guard paletteVisible, !operationInProgress, items.contains(where: { $0.id == item.id }) else { return }
+        cancelPlacement()
         readPermissions()
         guard accessibilityGranted else { message = "请在权限页重新检测辅助功能。"; return }
         operationInProgress = true
@@ -523,12 +534,39 @@ import BarFoldCore
             refresh()
         }
     }
+    func cancelPlacement() {
+        placementWatch?.cancel()
+        placementWatch = nil
+        placement = nil
+    }
+
+    // Only sample while the user is following a live placement hint. Do not
+    // capture input, install event taps, or ask for event-posting permission.
+    private func guidePlacement(_ item: MenuItem, to section: ItemSection) {
+        placement = PlacementGuide(item, to: section)
+        placementWatch = Task { [weak self] in
+            var dragging = false
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+                guard let self, self.catalogVisible, self.isArranging, self.placement != nil else { return }
+                if NSEvent.pressedMouseButtons & 1 != 0 {
+                    if self.pointerInMenuBar { dragging = true }
+                } else if dragging {
+                    dragging = false
+                    do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                    self.refresh()
+                }
+            }
+        }
+    }
+
     func moveItem(_ item: MenuItem, section: ItemSection) {
         guard isArranging, catalogVisible, !operationInProgress,
               let current = items.first(where: { $0.id == item.id && $0.pid == item.pid }),
               current.section != section else { return }
         readPermissions()
-        guard canMoveItems else { return }
+        guard canChooseDestination, NSApp.isActive else { return }
+        cancelPlacement()
         cancelDiscovery()
         operationInProgress = true
         pendingItemID = item.id
@@ -556,6 +594,10 @@ import BarFoldCore
                 }
                 guard catalogVisible, isArranging, NSApp.isActive else { throw InteractionFailure.stale }
                 if candidate.section != section {
+                    if candidate.needsNativeDrag(canPost: postEventGranted) {
+                        guidePlacement(candidate, to: section)
+                        return
+                    }
                     try await interaction.move(candidate, to: section, layout: layout)
                 }
                 if !editorVisible && !configurationLocked { message = "图标已移到「\(section.label)」。" }
@@ -580,6 +622,7 @@ import BarFoldCore
         }
     }
     private func finishPalette(afterActivation: Bool) {
+        cancelPlacement()
         paletteVisible = false
         stopPaletteRefresh()
         items.removeAll()
@@ -644,5 +687,5 @@ import BarFoldCore
     @objc private func menuGeneral() { showSettings(page: .general) }
     @objc private func menuSettings() { showSettings() }
     @objc private func menuQuit() { NSApp.terminate(nil) }
-    func cleanup() { permissionWatch?.cancel(); timer?.invalidate(); hoverTimer?.invalidate(); stopPaletteRefresh(); layout.cleanup() }
+    func cleanup() { cancelPlacement(); permissionWatch?.cancel(); timer?.invalidate(); hoverTimer?.invalidate(); stopPaletteRefresh(); layout.cleanup() }
 }

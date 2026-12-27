@@ -170,6 +170,20 @@ check("overlapping host reports collapse once and a later native window wins") {
     return CatalogPolicy.preferredIndices(hosts) == [0, 2] &&
         CatalogPolicy.preferredIndices(hosts + [("window:1", icon, false)]) == [2, 3]
 }
+check("catalog removes a stale extra only when both the host and the AX hit disagree") {
+    let item = CGRect(x: 650, y: 0, width: 24, height: 24)
+    let oldPosition = item.offsetBy(dx: -36, dy: 0)
+    let slots = [item.insetBy(dx: -6, dy: 0)]
+    return !CatalogPolicy.shouldListExtra(oldPosition, hostedFrames: slots, requireHitWithoutHost: false, hit: false) &&
+        CatalogPolicy.shouldListExtra(oldPosition, hostedFrames: slots, requireHitWithoutHost: false, hit: true) &&
+        CatalogPolicy.shouldListExtra(item, hostedFrames: slots, requireHitWithoutHost: false, hit: false)
+}
+check("missing host preserves older discovery and hidden-section privacy behavior") {
+    let icon = CGRect(x: 900, y: 0, width: 24, height: 24)
+    return CatalogPolicy.shouldListExtra(icon, hostedFrames: [], requireHitWithoutHost: false, hit: false) &&
+        !CatalogPolicy.shouldListExtra(icon, hostedFrames: [], requireHitWithoutHost: true, hit: false) &&
+        CatalogPolicy.shouldListExtra(icon, hostedFrames: [], requireHitWithoutHost: true, hit: true)
+}
 check("drop points lie across the requested boundaries even for narrow or empty hidden sections") {
     func point(_ section: ItemSection, always: CGRect? = permanent) -> CGPoint? {
         MenuGeometry.dropPoint(for: section, divider: divider, alwaysDivider: always, screen: screen)

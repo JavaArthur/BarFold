@@ -1,3 +1,4 @@
+import AppKit
 import ApplicationServices
 import Foundation
 
@@ -29,6 +30,32 @@ enum StatusAccessibility {
     static func pid(of element: AXUIElement) -> pid_t? {
         var pid: pid_t = 0
         return AXUIElementGetPid(element, &pid) == .success ? pid : nil
+    }
+
+    /// The merged menu-bar window exposes the current slots as direct AX children.
+    /// Keep only geometry, never names or actions, from the hosting process.
+    static func hostedBarFrames(screen: CGRect, divider: CGRect) -> [CGRect] {
+        guard AXIsProcessTrusted(),
+              let host = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.MenuBarAgent").first,
+              host.processIdentifier > 0 else { return [] }
+        let app = AXUIElementCreateApplication(host.processIdentifier)
+        AXUIElementSetMessagingTimeout(app, 0.08)
+        guard let windows = attribute(kAXWindowsAttribute, of: app) as? [AXUIElement] else { return [] }
+        var frames: [CGRect] = []
+        for window in windows {
+            if Task.isCancelled { return [] }
+            AXUIElementSetMessagingTimeout(window, 0.08)
+            guard let children = attribute(kAXChildrenAttribute, of: window) as? [AXUIElement] else { continue }
+            for child in children {
+                if Task.isCancelled { return [] }
+                AXUIElementSetMessagingTimeout(child, 0.08)
+                guard let frame = rect(of: child), frame.width > 0, frame.height > 0,
+                      abs(frame.midY - divider.midY) < 12,
+                      screen.contains(CGPoint(x: frame.midX, y: frame.midY)) else { continue }
+                frames.append(frame)
+            }
+        }
+        return frames
     }
 
     static func identity(of element: AXUIElement, pid: pid_t) -> String {

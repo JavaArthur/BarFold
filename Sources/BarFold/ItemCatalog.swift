@@ -86,6 +86,7 @@ final class ItemCatalog {
         if Self.accessibilityPermission {
             let own = ProcessInfo.processInfo.processIdentifier
             let apps = NSWorkspace.shared.runningApplications
+            let hostedFrames = StatusAccessibility.hostedBarFrames(screen: screen, divider: divider)
             hosts = Set(apps.filter { systemHosts.contains($0.bundleIdentifier ?? "") }.map(\.processIdentifier))
             let pids = apps.map(\.processIdentifier).filter { $0 > 0 && $0 != own }
             let hostPIDs = hosts
@@ -99,8 +100,9 @@ final class ItemCatalog {
                           owner == pid || hostPIDs.contains(pid),
                           let snapshot = StatusAccessibility.snapshot(of: element, pid: owner),
                           let section = section(of: snapshot.rect) else { continue }
-                    // Hidden elements sometimes retain their last on-screen frame.
-                    if !includeAlwaysHidden, always != nil, !StatusAccessibility.hit(element, at: snapshot.rect) { continue }
+                    guard CatalogPolicy.shouldListExtra(snapshot.rect, hostedFrames: hostedFrames,
+                                                        requireHitWithoutHost: !includeAlwaysHidden && always != nil,
+                                                        hit: StatusAccessibility.hit(element, at: snapshot.rect)) else { continue }
                     let app = NSRunningApplication(processIdentifier: owner)
                     let name = app?.localizedName ?? "未知应用"
                     items.append(MenuItem(id: snapshot.id, pid: owner, title: snapshot.title ?? name,
