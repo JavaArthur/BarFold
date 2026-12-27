@@ -9,6 +9,7 @@ import BarFoldCore
     @Published var items: [MenuItem] = []
     @Published var message = ""
     @Published var refreshInProgress = false
+    @Published private(set) var layoutUnavailable = false
     @Published var accessibilityGranted = false
     @Published var postEventGranted = false
     @Published var screenGranted = false
@@ -23,10 +24,6 @@ import BarFoldCore
     private var catalogVisible: Bool { editorVisible || paletteVisible }
     var canMoveItems: Bool { accessibilityGranted && postEventGranted }
     var canChooseDestination: Bool { accessibilityGranted && (postEventGranted || StatusLayout.usesHostedBar) }
-    var controlExclusions: [CGRect] {
-        guard let frame = layout.control.button?.window?.frame else { return [] }
-        return [StatusLayout.quartzRect(frame)]
-    }
     @Published var loginEnabled = false
     @Published var operationInProgress = false
     @Published var configurationLocked = false
@@ -279,7 +276,7 @@ import BarFoldCore
         checkLayout()
         scheduleCollapse()
         configureHover()
-        if catalogVisible && !operationInProgress { reloadAfterLayout() }
+        if catalogVisible && !operationInProgress { reloadAfterLayout(keepItems: true) }
     }
     @objc private func activated() {
         let changed = readPermissions()
@@ -299,7 +296,11 @@ import BarFoldCore
         accessibilityGranted = ax
         postEventGranted = events
         screenGranted = screen
-        if !ax { cancelPlacement() }
+        if !ax {
+            cancelPlacement()
+            items.removeAll()
+            layoutUnavailable = false
+        }
         return true
     }
     func recheckPermissions() {
@@ -371,6 +372,7 @@ import BarFoldCore
         cancelPlacement()
         editorVisible = false
         cancelDiscovery()
+        layoutUnavailable = false
         items.removeAll()
         let restore = beforeEditor
         beforeEditor = nil
@@ -422,9 +424,12 @@ import BarFoldCore
         setMode(isArranging ? .expanded : .allVisible)
         reloadAfterLayout()
     }
-    private func reloadAfterLayout() {
+    private func reloadAfterLayout(keepItems: Bool = false) {
         cancelDiscovery()
-        items.removeAll()
+        if !keepItems {
+            items.removeAll()
+            layoutUnavailable = false
+        }
         refreshInProgress = true
         let work = DispatchWorkItem { [weak self] in self?.refresh() }
         refreshWork = work
@@ -459,37 +464,16 @@ import BarFoldCore
         guard catalogVisible, !operationInProgress else { return }
         cancelDiscovery()
         let version = refreshVersion
-        let always = layout.permanentRect
-        guard let divider = layout.dividerRect, !preferences.alwaysHiddenEnabled || always != nil else {
-            items.removeAll()
-            message = "分界线位置异常，请按住 ⌘ 将图标移到线的左侧或右侧，留出分界线右边的窄空隙。"
-            return
-        }
         readPermissions()
         refreshInProgress = true
         let arranging = isArranging
-        let excluded = controlExclusions
         captureTask = Task { [weak self] in
             guard let self else { return }
-            let found = await self.catalog.discover(divider: divider, always: always, includeAlwaysHidden: arranging, excluding: excluded)
+            let result = await self.readCatalog(arranging: arranging)
             guard !Task.isCancelled, version == self.refreshVersion else { return }
             defer { if version == self.refreshVersion { self.refreshInProgress = false } }
-            guard self.layout.dividerRect == divider, self.layout.permanentRect == always else {
-                self.items.removeAll()
-                self.message = "菜单栏位置已改变，请刷新图标。"
-                return
-            }
-            // Keep rows under the user's pointer when moving several items in succession.
-            if self.editorVisible && !self.items.isEmpty {
-                let order = Dictionary(uniqueKeysWithValues: self.items.enumerated().map { ($1.id, $0) })
-                self.items = found.sorted { (order[$0.id] ?? Int.max) < (order[$1.id] ?? Int.max) }
-            } else {
-                self.items = found
-            }
-            if let guide = self.placement, guide.isConfirmed(in: found) {
-                self.cancelPlacement()
-            }
-            guard self.preferences.thumbnailsEnabled, self.screenGranted else { return }
+            self.applyCatalog(result)
+            guard let found = result, self.preferences.thumbnailsEnabled, self.screenGranted else { return }
             let images = await self.catalog.thumbnails(for: found)
             guard !Task.isCancelled, version == self.refreshVersion else { return }
             for index in self.items.indices {
@@ -500,8 +484,27 @@ import BarFoldCore
             }
         }
     }
+    // A failed layout check is not an empty scan. Last known icons can be
+    // displayed, but must not drive movement, activation or confirmation.
+    func applyCatalog(_ result: [MenuItem]?) {
+        layoutUnavailable = result == nil
+        guard let found = result else { return }
+        if editorVisible && !items.isEmpty {
+            let order = Dictionary(uniqueKeysWithValues: items.enumerated().map { ($1.id, $0) })
+            items = found.sorted { (order[$0.id] ?? Int.max) < (order[$1.id] ?? Int.max) }
+        } else {
+            items = found
+        }
+        if let guide = placement, guide.isConfirmed(in: found) { cancelPlacement() }
+    }
+    private func readCatalog(arranging: Bool) async -> [MenuItem]? {
+        await ItemCatalog.stableRead(layout: { self.layout.catalogLayout }) { snapshot in
+            await self.catalog.discover(snapshot, includeAlwaysHidden: arranging)
+        }
+    }
     func activateItem(_ item: MenuItem) {
-        guard paletteVisible, !operationInProgress, items.contains(where: { $0.id == item.id }) else { return }
+        guard paletteVisible, !layoutUnavailable, !operationInProgress,
+              items.contains(where: { $0.id == item.id }) else { return }
         cancelPlacement()
         readPermissions()
         guard accessibilityGranted else { message = "请在权限页重新检测辅助功能。"; return }
@@ -561,7 +564,7 @@ import BarFoldCore
     }
 
     func moveItem(_ item: MenuItem, section: ItemSection) {
-        guard isArranging, catalogVisible, !operationInProgress,
+        guard isArranging, catalogVisible, !layoutUnavailable, !operationInProgress,
               let current = items.first(where: { $0.id == item.id && $0.pid == item.pid }),
               current.section != section else { return }
         readPermissions()
@@ -584,17 +587,15 @@ import BarFoldCore
                     updatePreferences { $0.alwaysHiddenEnabled = true }
                     guard preferences.alwaysHiddenEnabled else { return }
                     try await Task.sleep(for: .milliseconds(350))
-                    guard let divider = layout.dividerRect, let deep = layout.permanentRect,
-                          deep.maxX <= divider.minX else { throw InteractionFailure.stale }
-                    let fresh = await catalog.discover(divider: divider, always: deep, includeAlwaysHidden: true,
-                                                       excluding: controlExclusions)
-                    guard let match = fresh.first(where: { $0.id == current.id && $0.pid == current.pid }),
-                          divider == layout.dividerRect, deep == layout.permanentRect else { throw InteractionFailure.stale }
+                    guard let fresh = await readCatalog(arranging: true),
+                          let match = fresh.first(where: { $0.id == current.id && $0.pid == current.pid })
+                    else { throw InteractionFailure.stale }
                     candidate = match
                 }
                 guard catalogVisible, isArranging, NSApp.isActive else { throw InteractionFailure.stale }
                 if candidate.section != section {
-                    if candidate.needsNativeDrag(canPost: postEventGranted) {
+                    if candidate.needsNativeDrag(canPost: postEventGranted) ||
+                        (StatusLayout.usesHostedBar && !layout.pairedForMove) {
                         guidePlacement(candidate, to: section)
                         return
                     }
@@ -625,6 +626,7 @@ import BarFoldCore
         cancelPlacement()
         paletteVisible = false
         stopPaletteRefresh()
+        layoutUnavailable = false
         items.removeAll()
         let restore = beforePalette
         beforePalette = nil

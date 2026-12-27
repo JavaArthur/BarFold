@@ -46,7 +46,9 @@ struct PaletteView: View {
                     }
                 }
             }
-            if let guide = model.placement {
+            if model.layoutUnavailable && !model.items.isEmpty {
+                LayoutNotice(model: model).padding(.horizontal, 8)
+            } else if let guide = model.placement, !model.layoutUnavailable {
                 PlacementNotice(model: model, guide: guide).padding(.horizontal, 8)
             }
             if !model.message.isEmpty { notice }
@@ -166,6 +168,8 @@ struct PaletteView: View {
                     if model.items.isEmpty {
                         if model.accessibilityGranted && model.refreshInProgress {
                             Text("正在读取菜单栏…").foregroundStyle(.secondary)
+                        } else if model.accessibilityGranted && model.layoutUnavailable {
+                            LayoutNotice(model: model)
                         } else {
                             guide
                         }
@@ -291,7 +295,7 @@ struct PaletteView: View {
                 Button("去菜单栏整理") { model.beginManualArrangement() }
             }
         }
-        .disabled(model.operationInProgress)
+        .disabled(model.operationInProgress || model.layoutUnavailable)
     }
 
     @ViewBuilder private func destinations(for item: MenuItem) -> some View {

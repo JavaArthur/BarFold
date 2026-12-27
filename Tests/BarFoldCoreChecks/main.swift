@@ -93,6 +93,42 @@ check("macOS 27 split blockers fit with padding and together occupy most of the 
 let divider = CGRect(x: 800, y: 0, width: 22, height: 24)
 let permanent = CGRect(x: 500, y: 0, width: 22, height: 24)
 let screen = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+check("two icons dropped between the always label and its helper stay in the folded pool") {
+    func slot(_ left: Int, _ right: Int) -> CGRect {
+        CGRect(x: left, y: 0, width: right - left, height: 30)
+    }
+    // The visible label ends at 1526, the transparent helper starts at 1598.
+    let primary = slot(1794, 1870), deep = slot(1426, 1526), control = slot(2285, 2357)
+    let pads = [slot(1870, 1886), slot(1598, 1614)]
+    guard let layout = CatalogLayout(divider: primary, always: deep, requiresAlways: true,
+                                     control: control, pads: pads) else { return false }
+    let icons = [slot(1390, 1426), slot(1526, 1560), slot(1560, 1598), slot(1614, 1648), slot(1886, 1930)]
+    let result = (icons + pads + [primary, deep, control]).compactMap {
+        CatalogPolicy.section(of: $0, divider: layout.divider, alwaysDivider: layout.always,
+                              screen: CGRect(x: 0, y: 0, width: 2560, height: 1440),
+                              includeAlwaysHidden: true, excluding: layout.excluding)
+    }
+    return result == [.alwaysHidden, .hidden, .hidden, .hidden, .visible]
+}
+check("icons inside a detached ordinary pair stay visible and pads remain excluded") {
+    let pad = CGRect(x: 860, y: 0, width: 16, height: 24)
+    let control = CGRect(x: 920, y: 0, width: 40, height: 24)
+    guard let layout = CatalogLayout(divider: divider, always: nil, requiresAlways: false,
+                                     control: control, pads: [pad]) else { return false }
+    let icons = [CGRect(x: 822, y: 0, width: 38, height: 24), pad, control]
+    return icons.compactMap {
+        CatalogPolicy.section(of: $0, divider: layout.divider, alwaysDivider: layout.always,
+                              screen: screen, includeAlwaysHidden: false, excluding: layout.excluding)
+    } == [.visible]
+}
+check("a missing, reversed or cross-row marker never becomes an empty catalog") {
+    let control = CGRect(x: 920, y: 0, width: 40, height: 24)
+    return CatalogLayout(divider: nil, always: permanent, requiresAlways: true, control: control) == nil &&
+        CatalogLayout(divider: divider, always: nil, requiresAlways: true, control: control) == nil &&
+        CatalogLayout(divider: permanent, always: divider, requiresAlways: true, control: control) == nil &&
+        CatalogLayout(divider: divider, always: permanent.offsetBy(dx: 0, dy: 30), requiresAlways: true, control: control) == nil &&
+        CatalogLayout(divider: divider, always: nil, requiresAlways: false, control: permanent) == nil
+}
 check("three groups follow spatial boundaries") {
     MenuGeometry.section(item: CGRect(x: 900, y: 0, width: 24, height: 24), divider: divider, alwaysDivider: permanent) == .visible &&
     MenuGeometry.section(item: CGRect(x: 600, y: 0, width: 24, height: 24), divider: divider, alwaysDivider: permanent) == .hidden &&

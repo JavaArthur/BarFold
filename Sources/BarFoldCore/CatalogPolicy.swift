@@ -1,5 +1,27 @@
 import CoreGraphics
 
+/// Visible labels determine membership. A zero-length helper still owns a
+/// separate slot on a hosted bar, and a drag can insert icons between them.
+public struct CatalogLayout: Equatable {
+    public let divider: CGRect
+    public let always: CGRect?
+    public let excluding: [CGRect]
+
+    public init?(divider: CGRect?, always: CGRect?, requiresAlways: Bool,
+                 control: CGRect?, pads: [CGRect] = []) {
+        guard let divider, let control, !divider.isEmpty, !control.isEmpty,
+              abs(control.midY - divider.midY) < 3,
+              divider.maxX <= control.minX, requiresAlways == (always != nil) else { return nil }
+        if let always {
+            guard !always.isEmpty, always.maxX <= divider.minX,
+                  abs(always.midY - divider.midY) < 3 else { return nil }
+        }
+        self.divider = divider
+        self.always = always
+        excluding = [control] + pads
+    }
+}
+
 public enum CatalogPolicy {
     public static func section(of rect: CGRect, divider: CGRect, alwaysDivider: CGRect?,
                                screen: CGRect, includeAlwaysHidden: Bool, excluding: [CGRect] = []) -> ItemSection? {

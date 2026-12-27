@@ -45,7 +45,7 @@ enum InteractionFailure: LocalizedError {
         busy = true
         defer { busy = false }
         let source = try await target(item, layout: layout, section: item.section, verifyPointer: true)
-        guard let divider = layout.dividerRect,
+        guard layout.pairedForMove, let divider = layout.dividerRect,
               let destination = MenuGeometry.dropPoint(for: section, divider: divider,
                                                        alwaysDivider: layout.permanentRect, screen: source.screen) else {
             throw InteractionFailure.position
@@ -97,17 +97,14 @@ enum InteractionFailure: LocalizedError {
                         verifyPointer: Bool = false) async throws -> (point: CGPoint, screen: CGRect) {
         let rect = try await Self.currentRect(item, verifyPointer: verifyPointer)
         try Task.checkCancellation()
-        guard let divider = layout.dividerRect, let control = layout.control.button?.window?.frame,
-              layout.permanent == nil || layout.permanentRect != nil else {
-            throw InteractionFailure.stale
-        }
+        guard let snapshot = layout.catalogLayout else { throw InteractionFailure.stale }
         let screens = NSScreen.screens.map { StatusLayout.quartzRect($0.frame) }
-        guard let screen = screens.first(where: { $0.contains(divider) }),
+        guard let screen = screens.first(where: { $0.contains(snapshot.divider) }),
               MenuGeometry.validTarget(rect, on: [screen]) else { throw InteractionFailure.offscreen }
         let point = CGPoint(x: rect.midX, y: rect.midY)
-        guard CatalogPolicy.section(of: rect, divider: divider, alwaysDivider: layout.permanentRect,
+        guard CatalogPolicy.section(of: rect, divider: snapshot.divider, alwaysDivider: snapshot.always,
                                     screen: screen, includeAlwaysHidden: true,
-                                    excluding: [StatusLayout.quartzRect(control)]) == section else {
+                                    excluding: snapshot.excluding) == section else {
             throw InteractionFailure.stale
         }
         return (point, screen)

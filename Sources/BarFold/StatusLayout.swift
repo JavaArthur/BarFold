@@ -148,6 +148,21 @@ final class StatusLayout {
         dividerPad = nil
     }
 
+    // Read each slot separately. Unioning separated slots would exclude the
+    // user's icons between them. Only synthetic drops need an adjacent pair.
+    var catalogLayout: CatalogLayout? {
+        func frame(_ item: NSStatusItem?) -> CGRect? {
+            item?.button?.window.map { Self.quartzRect($0.frame) }
+        }
+        guard mode != .collapsed else { return nil }
+        let pads = [dividerPad, permanentPad].compactMap { $0 }
+        let frames = pads.compactMap(frame)
+        guard frames.count == pads.count else { return nil }
+        return CatalogLayout(divider: frame(divider),
+                             always: mode.showsAllSections ? frame(permanent) : permanentRect,
+                             requiresAlways: permanent != nil, control: frame(control), pads: frames)
+    }
+
     // A parked divider can retain its previous origin. Its right-hand pad is the
     // boundary that still abuts the visible icons when the divider is occluded.
     private func boundary(_ item: NSStatusItem?, pad: NSStatusItem?, blocked: Bool) -> CGRect? {
@@ -160,6 +175,9 @@ final class StatusLayout {
     }
     var dividerRect: CGRect? { boundary(divider, pad: dividerPad, blocked: mode == .collapsed) }
     var permanentRect: CGRect? { boundary(permanent, pad: permanentPad, blocked: !mode.showsAllSections) }
+    var pairedForMove: Bool {
+        mode.showsAllSections && dividerRect != nil && (permanent == nil || permanentRect != nil)
+    }
     static func quartzRect(_ rect: CGRect) -> CGRect {
         let top = NSScreen.screens.first?.frame.maxY ?? 0
         return CGRect(x: rect.minX, y: top - rect.maxY, width: rect.width, height: rect.height)

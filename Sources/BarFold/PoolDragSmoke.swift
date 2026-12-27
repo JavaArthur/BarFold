@@ -11,7 +11,7 @@ private final class PoolTestPanel: NSPanel {
 }
 
 @MainActor enum PoolDragSmoke {
-    private static let notesID = "fixture.app.Notes"
+    nonisolated private static let notesID = "fixture.app.Notes"
 
     static func run(windowDispatch: Bool = false, report: URL? = nil) throws {
         let foreground = NSWorkspace.shared.frontmostApplication?.processIdentifier

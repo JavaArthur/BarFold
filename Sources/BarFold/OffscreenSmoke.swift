@@ -17,6 +17,7 @@ import BarFoldCore
             ("后台助手", "gearshape", .alwaysHidden)
         ]
         try await verifyPoolInteractions()
+        try await verifyCatalogRecovery(model)
         try PoolDragSmoke.run(report: directory)
         for small in [false, true] {
             let settings = small ? NSSize(width: 580, height: 510) : NSSize(width: 780, height: 640)
@@ -69,6 +70,12 @@ import BarFoldCore
                 let previous = model.items
                 model.items = IconPoolFixtures.make()
                 try preview("icons", SettingsView(model: model, initialPage: .icons), settings)
+                model.applyCatalog(nil)
+                try preview("layout-retained", SettingsView(model: model, initialPage: .icons), settings)
+                model.applyCatalog([])
+                model.applyCatalog(nil)
+                try preview("layout-unavailable", SettingsView(model: model, initialPage: .icons), settings)
+                model.applyCatalog(IconPoolFixtures.make())
                 let notes = model.items[2]
                 let sizes = NSSize(width: settings.width - 40, height: settings.height - 185)
                 try preview("list", IconManager(model: model, startInList: true)
@@ -119,6 +126,36 @@ import BarFoldCore
             }
         }
         print("PASS drag identity, stale sessions, removed items and confirmed placement")
+    }
+
+    private static func verifyCatalogRecovery(_ model: AppModel) async throws {
+        let divider = CGRect(x: 100, y: 0, width: 76, height: 30)
+        let control = CGRect(x: 320, y: 0, width: 40, height: 30)
+        let first = CatalogLayout(divider: divider, always: nil, requiresAlways: false, control: control)
+        let last = CatalogLayout(divider: divider.offsetBy(dx: 34, dy: 0), always: nil,
+                                 requiresAlways: false, control: control)
+        let icons = IconPoolFixtures.make()
+        var frames = [nil, first, last, last, last].makeIterator()
+        var scans = 0
+        let recovered = await ItemCatalog.stableRead(layout: { frames.next() ?? nil }) { layout in
+            scans += 1
+            return layout == last ? icons : []
+        }
+        model.applyCatalog(recovered)
+        guard scans == 2, !model.layoutUnavailable, model.items.count == icons.count else {
+            throw CocoaError(.coderInvalidValue)
+        }
+        let unavailable = await ItemCatalog.stableRead(layout: { nil }) { _ in scans += 1; return [] }
+        model.applyCatalog(unavailable)
+        guard scans == 2, model.layoutUnavailable, model.items.map(\.id) == icons.map(\.id) else {
+            throw CocoaError(.coderInvalidValue)
+        }
+        let empty = await ItemCatalog.stableRead(layout: { last }) { _ in scans += 1; return [] }
+        model.applyCatalog(empty)
+        guard scans == 3, !model.layoutUnavailable, model.items.isEmpty else {
+            throw CocoaError(.coderInvalidValue)
+        }
+        print("PASS missing layout, mid-scan drift, retained icons and a genuine empty scan")
     }
 
     private static func verifyPoolInteractions() async throws {

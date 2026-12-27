@@ -100,13 +100,14 @@ import BarFoldCore
                         print("pairedPermanentOnLeft=\(model.layout.permanentRect.map { $0.maxX <= divider.minX } ?? false)")
                     }
                     fflush(stdout)
-                    if arguments.contains("--diagnose-items"), model.mode.showsAllSections,
-                       let divider = model.layout.dividerRect {
+                    if arguments.contains("--diagnose-items"), model.mode.showsAllSections {
                         // Same read-only lookup as the editor. Never print titles, IDs, or thumbnails.
                         Task { @MainActor in
-                            let found = await ItemCatalog().discover(divider: divider, always: model.layout.permanentRect,
-                                includeAlwaysHidden: true, excluding: model.controlExclusions)
+                            guard let found = await ItemCatalog.stableRead(layout: { model.layout.catalogLayout },
+                                scan: { await ItemCatalog().discover($0, includeAlwaysHidden: true) })
+                            else { print("catalogLayout=unavailable"); fflush(stdout); return }
                             print("catalogCount=\(found.count) unique=\(Set(found.map(\.id)).count)")
+                            print("visible=\(found.filter { $0.section == .visible }.count) hidden=\(found.filter { $0.section == .hidden }.count) alwaysHidden=\(found.filter { $0.section == .alwaysHidden }.count)")
                             fflush(stdout)
                         }
                     }

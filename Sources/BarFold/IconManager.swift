@@ -38,7 +38,7 @@ struct IconManager: View {
     private var filtered: [MenuItem] {
         model.items.filter { PaletteScope.matches(query, title: $0.title, appName: $0.appName) }
     }
-    private var movable: Bool { model.canChooseDestination && !model.operationInProgress }
+    private var movable: Bool { model.canChooseDestination && !model.operationInProgress && !model.layoutUnavailable }
     private func selection(for matches: [MenuItem]) -> IconSelection {
         IconSelection(items: matches, session: session, enabled: movable,
                       allowsPermanent: model.preferences.alwaysHiddenEnabled || !model.configurationLocked)
@@ -48,6 +48,7 @@ struct IconManager: View {
         let matches = filtered
         VStack(spacing: 12) {
             if !model.canChooseDestination { AccessNotice(model: model) }
+            if model.layoutUnavailable && !model.items.isEmpty { LayoutNotice(model: model) }
             if !model.items.isEmpty {
                 HStack(spacing: 10) {
                     Picker("显示方式", selection: $showList) {
@@ -78,7 +79,7 @@ struct IconManager: View {
                               placement: model.placement, pendingID: model.pendingItemID,
                               onMove: { model.moveItem($0, section: $1) })
                 }
-                if model.placement == nil && model.canChooseDestination {
+                if model.placement == nil && model.canChooseDestination && !model.layoutUnavailable {
                     HStack(spacing: 6) {
                         Image(systemName: "hand.draw")
                         Text(showList ? "勾选分区，或拖到目标列" : "按住图标拖到目标区，亮起后松手")
@@ -90,6 +91,8 @@ struct IconManager: View {
                 }
             } else if model.refreshInProgress {
                 ProgressView("正在读取菜单栏…").controlSize(.small).frame(maxHeight: .infinity)
+            } else if model.layoutUnavailable && model.accessibilityGranted {
+                LayoutNotice(model: model).frame(maxHeight: .infinity)
             } else if model.accessibilityGranted {
                 VStack(spacing: 10) {
                     Image(systemName: "menubar.rectangle").font(.system(size: 30)).foregroundStyle(.secondary)
@@ -106,7 +109,7 @@ struct IconManager: View {
                     Text("按住 ⌘ 拖动图标，无需授权。").font(.callout).foregroundStyle(.secondary)
                 }.frame(maxWidth: 460, maxHeight: .infinity)
             }
-            if let guide = model.placement {
+            if let guide = model.placement, !model.layoutUnavailable {
                 PlacementNotice(model: model, guide: guide)
             }
         }
@@ -240,5 +243,25 @@ struct IconManager: View {
         case .hidden: return "平时收起，展开时可见"
         case .alwaysHidden: return "仅整理时显示，首次选择会自动开启虚线"
         }
+    }
+}
+
+struct LayoutNotice: View {
+    @ObservedObject var model: AppModel
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "menubar.rectangle")
+            VStack(alignment: .leading, spacing: 3) {
+                Text(model.items.isEmpty ? "暂时无法确认分区" : "位置待核对，已保留上次的图标").fontWeight(.medium)
+                Text(model.preferences.alwaysHiddenEnabled
+                     ? "从左到右应为「始终隐藏」「折叠」和 BarFold 入口。"
+                     : "「折叠」应在 BarFold 入口左侧。").foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            Button("重新读取") { model.refresh() }.disabled(model.refreshInProgress)
+        }
+        .font(.callout).padding(10)
+        .background(.tint.opacity(0.08), in: RoundedRectangle(cornerRadius: 10))
     }
 }

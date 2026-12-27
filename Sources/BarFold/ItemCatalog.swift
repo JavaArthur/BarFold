@@ -66,6 +66,28 @@ final class ItemCatalog {
     }
     static func requestScreenRecording() { _ = CGRequestScreenCaptureAccess() }
 
+    // A hosted drag may publish the label, pad and control positions on
+    // different frames. Retry only the read, never a gesture or AX action.
+    @MainActor static func stableRead(layout: () -> CatalogLayout?,
+                                     scan: (CatalogLayout) async -> [MenuItem]) async -> [MenuItem]? {
+        for delay in [0, 150, 300] {
+            if delay > 0 {
+                do { try await Task.sleep(for: .milliseconds(delay)) } catch { return nil }
+            }
+            guard !Task.isCancelled else { return nil }
+            guard let before = layout() else { continue }
+            let found = await scan(before)
+            guard !Task.isCancelled else { return nil }
+            if layout() == before { return found }
+        }
+        return nil
+    }
+
+    func discover(_ layout: CatalogLayout, includeAlwaysHidden: Bool) async -> [MenuItem] {
+        await discover(divider: layout.divider, always: layout.always,
+                       includeAlwaysHidden: includeAlwaysHidden, excluding: layout.excluding)
+    }
+
     // Nonisolated async work keeps blocking AX messages off the AppKit run loop.
     func discover(divider: CGRect, always: CGRect?, includeAlwaysHidden: Bool, excluding: [CGRect] = []) async -> [MenuItem] {
         let screens = await MainActor.run { NSScreen.screens.map { StatusLayout.quartzRect($0.frame) } }
