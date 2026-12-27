@@ -4,7 +4,7 @@ import BarFoldCore
 
 /// Renders the actual views without creating status items or ordering any window on screen.
 @MainActor enum OffscreenSmoke {
-    static func run(directory: URL) throws {
+    static func run(directory: URL) async throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let model = AppModel(configURL: directory.appendingPathComponent("config.json"), testMode: true, offscreen: true)
         model.preferences.hoverToExpand = true
@@ -16,8 +16,9 @@ import BarFoldCore
             ("声音输出", "speaker.wave.2", .visible),
             ("后台助手", "gearshape", .alwaysHidden)
         ]
+        try await verifyPoolInteractions()
         for small in [false, true] {
-            let settings = small ? NSSize(width: 580, height: 510) : NSSize(width: 704, height: 600)
+            let settings = small ? NSSize(width: 580, height: 510) : NSSize(width: 780, height: 640)
             let palette = small ? NSSize(width: 560, height: 360) : NSSize(width: 640, height: 490)
             for dark in [false, true] {
                 @MainActor func preview<V: View>(_ name: String, _ view: V, _ size: NSSize) throws {
@@ -64,7 +65,35 @@ import BarFoldCore
                 model.mode = .allVisible
                 try preview("readonly", SettingsView(model: model, initialPage: .icons), settings)
                 model.postEventGranted = true
+                let previous = model.items
+                model.items = IconPoolFixtures.make()
                 try preview("icons", SettingsView(model: model, initialPage: .icons), settings)
+                let notes = model.items[2]
+                let sizes = NSSize(width: settings.width - 40, height: settings.height - 185)
+                try preview("list", IconManager(model: model, startInList: true)
+                    .background(Color(nsColor: .windowBackgroundColor)), sizes)
+                let selection = IconSelection(items: model.items, session: session, enabled: true, allowsPermanent: true)
+                let all = model.items.map { item in
+                    MenuItem(id: item.id, pid: 0, title: item.title, appName: item.appName,
+                             rect: .zero, section: .hidden, image: item.image)
+                }
+                let crowded = IconSelection(items: all, session: session, enabled: true, allowsPermanent: true)
+                @MainActor func pools(_ state: PoolFocus, _ board: IconSelection,
+                                      _ pending: PlacementGuide? = nil) -> some View {
+                    IconPools(selection: board, focus: .constant(state), placement: pending, onMove: { _, _ in })
+                        .padding(10).background(Color(nsColor: .windowBackgroundColor))
+                }
+                try preview("hover", pools(PoolFocus(hovered: notes.id), selection), sizes)
+                if let longName = model.items.max(by: { $0.title.count < $1.title.count }) {
+                    try preview("long-name", IconPools(selection: selection,
+                        focus: .constant(PoolFocus(hovered: longName.id)), animate: false, onMove: { _, _ in })
+                        .padding(10).background(Color(nsColor: .windowBackgroundColor)), sizes)
+                }
+                try preview("drop", pools(PoolFocus(target: .hidden), selection), sizes)
+                try preview("crowded", pools(PoolFocus(), crowded), sizes)
+                try preview("waiting", pools(PoolFocus(), selection, PlacementGuide(notes, to: .alwaysHidden)), sizes)
+                try preview("preview", PoolPreview(), NSSize(width: settings.width, height: small ? 435 : 555))
+                model.items = previous
                 let item = model.items[0]
                 let guide = PlacementGuide(item, to: .visible)
                 let wrongOwner = MenuItem(id: item.id, pid: 123, title: item.title, appName: item.appName,
@@ -89,6 +118,53 @@ import BarFoldCore
             }
         }
         print("PASS drag identity, stale sessions, removed items and confirmed placement")
+    }
+
+    private static func verifyPoolInteractions() async throws {
+        guard ItemCatalog.systemSymbol(for: "Wi‑Fi，已连接") == "wifi",
+              ItemCatalog.systemSymbol(for: "音量 50%") == "speaker.wave.2",
+              ItemCatalog.systemSymbol(for: "第三方应用") == nil else { throw CocoaError(.coderInvalidValue) }
+        var sample = PoolExamples()
+        let start = sample.selection
+        let source = sample.items[2]
+        let payload = IconReference(session: start.session, id: source.id)
+        let provider = NSItemProvider()
+        provider.register(payload)
+        let reference: IconReference = try await withCheckedThrowingContinuation { continuation in
+            _ = provider.loadTransferable(type: IconReference.self) { continuation.resume(with: $0) }
+        }
+        guard reference.id == source.id, reference.session == start.session else {
+            throw CocoaError(.coderInvalidValue)
+        }
+        print("PASS native drag item provider round trip")
+        let other = IconReference(session: UUID(), id: source.id)
+        let locked = IconSelection(items: sample.items, session: start.session, enabled: true, allowsPermanent: false)
+        let busy = IconSelection(items: sample.items, session: start.session, enabled: false, allowsPermanent: true)
+        guard start.resolve([reference], to: .visible) == nil,
+              start.resolve([reference, reference], to: .hidden) == nil,
+              start.resolve([other], to: .hidden) == nil,
+              locked.resolve([reference], to: .alwaysHidden) == nil,
+              busy.resolve([reference], to: .hidden) == nil else { throw CocoaError(.coderInvalidValue) }
+        for destination in [ItemSection.hidden, .alwaysHidden, .visible] {
+            guard let item = sample.selection.resolve([reference], to: destination) else { throw CocoaError(.coderInvalidValue) }
+            sample.move(item, to: destination)
+            guard sample.items.count == start.items.count, Set(sample.items.map(\.id)).count == start.items.count,
+                  sample.selection.resolve([reference], to: destination) == nil,
+                  sample.items.first(where: { $0.id == source.id })?.section == destination else {
+                throw CocoaError(.coderInvalidValue)
+            }
+        }
+        var focus = PoolFocus()
+        focus.hover(source.id, inside: true)
+        focus.hover("other", inside: false)
+        guard focus.hovered == source.id else { throw CocoaError(.coderInvalidValue) }
+        focus.highlight(.hidden, inside: true)
+        focus.highlight(.alwaysHidden, inside: true)
+        focus.highlight(.hidden, inside: false)
+        guard focus.hovered == nil && focus.target == .alwaysHidden else { throw CocoaError(.coderInvalidValue) }
+        focus.highlight(.alwaysHidden, inside: false)
+        guard focus == PoolFocus() else { throw CocoaError(.coderInvalidValue) }
+        print("PASS pool round trip, stale drag, locked, busy, hover and target transitions")
     }
 
     private static func render<V: View>(_ view: V, size: NSSize, dark: Bool, to url: URL) throws {

@@ -4,17 +4,32 @@ import BarFoldCore
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     var model: AppModel?
     var smoke: NativeSmoke?
+    private var previewWindow: NSWindow?
     func applicationDidFinishLaunching(_ notification: Notification) {
         let arguments = CommandLine.arguments
         if arguments.contains("--offscreen-smoke") {
             guard let index = arguments.firstIndex(of: "--report"), arguments.indices.contains(index + 1) else { exit(2) }
-            do {
-                try OffscreenSmoke.run(directory: URL(fileURLWithPath: arguments[index + 1]))
-                exit(0)
-            } catch {
-                fputs("Offscreen checks failed: \(error)\n", stderr)
-                exit(1)
+            Task {
+                do {
+                    try await OffscreenSmoke.run(directory: URL(fileURLWithPath: arguments[index + 1]))
+                    exit(0)
+                } catch {
+                    fputs("Offscreen checks failed: \(error)\n", stderr)
+                    exit(1)
+                }
             }
+            return
+        }
+        if Bundle.main.bundleIdentifier == "cn.aichanning.BarFold.PoolPreview" {
+            let window = PoolPreview.makeWindow()
+            previewWindow = window
+            if arguments.contains("--check-preview") {
+                print("previewOnly=\(model == nil) visible=\(window.isVisible) key=\(window.isKeyWindow)")
+                exit(model == nil && !window.isVisible && !window.isKeyWindow ? 0 : 1)
+            }
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            return
         }
         let isSmoke = arguments.contains("--native-smoke")
         if !isSmoke, let id = Bundle.main.bundleIdentifier,
@@ -85,7 +100,12 @@ import BarFoldCore
         }
     }
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        model?.showSettings(); return true
+        if let previewWindow { previewWindow.makeKeyAndOrderFront(nil) }
+        else { model?.showSettings() }
+        return true
+    }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        previewWindow != nil
     }
     func applicationWillTerminate(_ notification: Notification) { smoke?.cleanup(); model?.cleanup() }
 }

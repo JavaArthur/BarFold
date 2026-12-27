@@ -4,14 +4,13 @@ import BarFoldCore
 
 private typealias IconState<Value> = SwiftUI.State<Value>
 
-// Local drag payloads contain no names or images. Only a current item in the
-// same list session can be moved, even if the list changed during the drag.
+// Both views use process-local references scoped to one editor session.
 struct IconReference: Codable, Transferable {
     let session: UUID
     let id: String
 
     static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: UTType(exportedAs: "cn.aichanning.barfold.menu-item"))
+        CodableRepresentation(contentType: UTType(exportedAs: "cn.aichanning.barfold.menu-item", conformingTo: .data))
             .visibility(.ownProcess)
     }
 
@@ -26,15 +25,23 @@ struct IconManager: View {
     @IconState private var query = ""
     @IconState private var session = UUID()
     @IconState private var targeted: ItemSection?
+    @IconState private var showList: Bool
+    @IconState private var focus = PoolFocus()
     @Environment(\.colorScheme) private var scheme
     private let column: CGFloat = 85
+
+    init(model: AppModel, startInList: Bool = false) {
+        self.model = model
+        _showList = IconState(initialValue: startInList)
+    }
     private var ink: Color { scheme == .dark ? .mint : Color(red: 0.0, green: 0.41, blue: 0.37) }
     private var filtered: [MenuItem] {
         model.items.filter { PaletteScope.matches(query, title: $0.title, appName: $0.appName) }
     }
     private var movable: Bool { model.canChooseDestination && !model.operationInProgress }
-    private func accepts(_ section: ItemSection) -> Bool {
-        movable && (section != .alwaysHidden || model.preferences.alwaysHiddenEnabled || !model.configurationLocked)
+    private func selection(for matches: [MenuItem]) -> IconSelection {
+        IconSelection(items: matches, session: session, enabled: movable,
+                      allowsPermanent: model.preferences.alwaysHiddenEnabled || !model.configurationLocked)
     }
 
     var body: some View {
@@ -42,7 +49,15 @@ struct IconManager: View {
         VStack(spacing: 12) {
             if !model.canChooseDestination { AccessNotice(model: model) }
             if !model.items.isEmpty {
-                HStack(spacing: 12) {
+                HStack(spacing: 10) {
+                    Picker("显示方式", selection: $showList) {
+                        Image(systemName: "square.grid.2x2.fill").accessibilityLabel("图标池").tag(false)
+                        Image(systemName: "list.bullet").accessibilityLabel("勾选列表").tag(true)
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize()
+                        .help("切换图标池和勾选列表")
+                    Text(query.isEmpty ? "共 \(model.items.count) 个" : "匹配 \(matches.count) 个")
+                        .foregroundStyle(.secondary).monospacedDigit()
+                    Spacer(minLength: 4)
                     HStack(spacing: 6) {
                         Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                         TextField("搜索图标或应用", text: $query).textFieldStyle(.plain)
@@ -53,60 +68,25 @@ struct IconManager: View {
                     }
                     .padding(.horizontal, 10).frame(height: 30)
                     .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 8))
-                    Text(query.isEmpty ? "共 \(model.items.count) 个" : "匹配 \(matches.count) 个")
-                        .foregroundStyle(.secondary).monospacedDigit()
+                    .frame(maxWidth: 226)
                     refresh
                 }
-                VStack(spacing: 0) {
-                    HStack(spacing: 0) {
-                        Text("菜单栏图标").foregroundStyle(.secondary).padding(.leading, 14)
-                        Spacer(minLength: 0)
-                        ForEach(ItemSection.allCases, id: \.self) { section in
-                            HStack(spacing: 5) {
-                                Text(section.label).fontWeight(.medium)
-                                Text("\(model.items.filter { $0.section == section }.count)")
-                                    .foregroundStyle(.secondary).monospacedDigit()
-                            }
-                            .frame(width: column, height: 39)
-                            .background(targeted == section ? ink.opacity(0.19) : .clear)
-                            .contentShape(Rectangle())
-                            .dropDestination(for: IconReference.self) { refs, _ in
-                                drop(refs, into: section)
-                            } isTargeted: { over in
-                                if over { targeted = section } else if targeted == section { targeted = nil }
-                            }
-                            .help(explanation(section))
-                        }
-                    }.font(.callout)
-                    Divider()
-                    if matches.isEmpty {
-                        VStack(spacing: 10) {
-                            Text("没有匹配的图标").foregroundStyle(.secondary)
-                            Button("清空搜索") { query = "" }
-                        }.frame(maxWidth: .infinity, maxHeight: .infinity)
-                    } else {
-                        ScrollView {
-                            LazyVStack(spacing: 0) {
-                                ForEach(matches) { item in
-                                    row(item)
-                                    if item.id != matches.last?.id { Divider().padding(.leading, 43) }
-                                }
-                            }
-                        }
-                    }
+                if showList {
+                    list(selection(for: matches))
+                } else {
+                    IconPools(selection: selection(for: matches), focus: $focus, filtering: !query.isEmpty,
+                              placement: model.placement, pendingID: model.pendingItemID,
+                              onMove: { model.moveItem($0, section: $1) })
                 }
-                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
-                .clipShape(RoundedRectangle(cornerRadius: 12))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.09)))
-                if let guide = model.placement {
-                    PlacementNotice(model: model, guide: guide)
-                } else if model.canChooseDestination {
-                    Text(matches.contains(where: { $0.needsNativeDrag(canPost: model.postEventGranted) })
-                         ? "点选或拖到目标列。系统托管的图标还需按提示在菜单栏按住 ⌘ 拖动，松手后自动核对。"
-                         : "点选一列，或把图标拖到列名上。折叠项展开时可见，始终隐藏项只在整理时显示。")
-                        .font(.callout).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                if model.placement == nil && model.canChooseDestination {
+                    HStack(spacing: 6) {
+                        Image(systemName: "hand.draw")
+                        Text(showList ? "勾选分区，或拖到目标列" : "拖到目标区，或点图标选分区")
+                        Spacer(minLength: 0)
+                        if matches.contains(where: { $0.needsNativeDrag(canPost: model.postEventGranted) }) {
+                            Text("系统托管图标需在菜单栏 ⌘ 拖动").foregroundStyle(.secondary)
+                        }
+                    }.font(.callout).foregroundStyle(.secondary)
                 }
             } else if model.refreshInProgress {
                 ProgressView("正在读取菜单栏…").controlSize(.small).frame(maxHeight: .infinity)
@@ -126,12 +106,60 @@ struct IconManager: View {
                     Text("按住 ⌘ 拖动图标，无需授权。").font(.callout).foregroundStyle(.secondary)
                 }.frame(maxWidth: 460, maxHeight: .infinity)
             }
+            if let guide = model.placement {
+                PlacementNotice(model: model, guide: guide)
+            }
         }
-        .padding(.horizontal, 22).padding(.vertical, 16)
+        .padding(.horizontal, 20).padding(.vertical, 14)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .onChange(of: model.editorVisible) { _, open in
-            if !open { session = UUID(); query = ""; targeted = nil }
+            if !open { session = UUID(); query = ""; targeted = nil; focus = PoolFocus() }
         }
+    }
+
+    private func list(_ selection: IconSelection) -> some View {
+        let matches = selection.items
+        return VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                Text("菜单栏图标").foregroundStyle(.secondary).padding(.leading, 14)
+                Spacer(minLength: 0)
+                ForEach(ItemSection.allCases, id: \.self) { section in
+                    HStack(spacing: 5) {
+                        Text(section.label).fontWeight(.medium)
+                        Text("\(model.items.filter { $0.section == section }.count)")
+                            .foregroundStyle(.secondary).monospacedDigit()
+                    }
+                    .frame(width: column, height: 39)
+                    .background(targeted == section ? ink.opacity(0.19) : .clear)
+                    .contentShape(Rectangle())
+                    .dropDestination(for: IconReference.self) { refs, _ in
+                        drop(refs, into: section)
+                    } isTargeted: { over in
+                        if over { targeted = section } else if targeted == section { targeted = nil }
+                    }
+                    .help(explanation(section))
+                }
+            }.font(.callout)
+            Divider()
+            if matches.isEmpty {
+                VStack(spacing: 10) {
+                    Text("没有匹配的图标").foregroundStyle(.secondary)
+                    Button("清空搜索") { query = "" }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(matches) { item in
+                            row(item, selection: selection)
+                            if item.id != matches.last?.id { Divider().padding(.leading, 43) }
+                        }
+                    }
+                }
+            }
+        }
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+        .clipShape(RoundedRectangle(cornerRadius: 12))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(.primary.opacity(0.09)))
     }
 
     private var refresh: some View {
@@ -146,7 +174,7 @@ struct IconManager: View {
         .disabled(model.refreshInProgress || model.operationInProgress)
     }
 
-    private func row(_ item: MenuItem) -> some View {
+    private func row(_ item: MenuItem, selection: IconSelection) -> some View {
         HStack(spacing: 0) {
             if movable {
                 identity(item).draggable(IconReference(session: session, id: item.id)) {
@@ -172,8 +200,12 @@ struct IconManager: View {
                 .accessibilityValue(selected ? "已选择" : guiding ? "等待在菜单栏拖动" : "未选择")
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .help(selected ? "当前为\(section.label)" : explanation(section))
-                .disabled(!accepts(section))
-                .dropDestination(for: IconReference.self) { refs, _ in drop(refs, into: section) }
+                .disabled(!selection.accepts(section))
+                .dropDestination(for: IconReference.self) { refs, _ in
+                    drop(refs, into: section)
+                } isTargeted: { over in
+                    if over { targeted = section } else if targeted == section { targeted = nil }
+                }
             }
         }
     }
@@ -197,9 +229,8 @@ struct IconManager: View {
         .contentShape(Rectangle()).help("\(item.appName) · \(item.title)")
     }
     private func drop(_ refs: [IconReference], into section: ItemSection) -> Bool {
-        guard accepts(section), refs.count == 1,
-              let item = refs[0].resolve(in: model.items, session: session),
-              item.section != section else { return false }
+        targeted = nil
+        guard let item = selection(for: filtered).resolve(refs, to: section) else { return false }
         model.moveItem(item, section: section)
         return true
     }

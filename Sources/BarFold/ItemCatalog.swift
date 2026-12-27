@@ -158,11 +158,35 @@ final class ItemCatalog {
         // Native windows discovered after a host AX proxy also take precedence.
         results = distinct(results).sorted { $0.rect.minX < $1.rect.minX }
         var unknown = 0
-        for index in results.indices where hosts.contains(results[index].pid) && results[index].title == results[index].appName {
-            unknown += 1
-            results[index].title = "待识别图标 \(unknown)"
+        for index in results.indices where hosts.contains(results[index].pid) {
+            if results[index].title == results[index].appName {
+                unknown += 1
+                results[index].title = "待识别图标 \(unknown)"
+            } else if let name = Self.systemSymbol(for: results[index].title),
+                      let image = NSImage(systemSymbolName: name, accessibilityDescription: results[index].title) {
+                results[index].image = image
+            }
         }
         return results
+    }
+
+    // A single Control Center process can return the same application icon
+    // for several distinct extras. Use neutral glyphs, never an inferred status.
+    static func systemSymbol(for title: String) -> String? {
+        let normalized = title.lowercased().replacingOccurrences(of: "‑", with: "-")
+        let names = [
+            ("wifi", ["wi-fi", "wifi", "无线局域网"]),
+            ("speaker.wave.2", ["声音", "音量", "sound", "volume"]),
+            ("bolt", ["电池", "battery"]),
+            ("switch.2", ["控制中心", "control center"]),
+            ("display", ["显示器", "display"]),
+            ("moon", ["专注模式", "focus"]),
+            ("magnifyingglass", ["聚焦", "spotlight"]),
+            ("rectangle.on.rectangle", ["屏幕镜像", "screen mirroring"]),
+            ("keyboard", ["输入法", "输入菜单", "input menu"]),
+            ("clock", ["时钟", "clock"])
+        ]
+        return names.first { $0.1.contains(where: normalized.hasPrefix) }?.0
     }
 
     func thumbnails(for items: [MenuItem]) async -> [String: NSImage] {

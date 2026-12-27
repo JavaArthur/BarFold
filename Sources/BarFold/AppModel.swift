@@ -379,7 +379,7 @@ import BarFoldCore
     func showSettings(page: SettingsView.Page = .icons) {
         guard !operationInProgress else { return }
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 704, height: 600), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 640), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             window.contentMinSize = NSSize(width: 580, height: 510)
             window.title = "BarFold · 设置"; window.isReleasedWhenClosed = false; window.delegate = self
             window.contentView = NSHostingView(rootView: SettingsView(model: self)); window.center(); settingsWindow = window
