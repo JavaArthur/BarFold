@@ -66,6 +66,8 @@ open dist/BarFold.app
 
 `bash scripts/smoke.sh --offscreen` 在不显示窗口、不创建状态项的情况下，渲染浅色和深色界面，预览保存在 `verification/offscreen/`。`bash scripts/smoke.sh` 需要已登录的图形桌面，会临时显示测试状态项、设置和面板。两种测试使用独立 bundle ID 和临时配置，不申请权限、不点击其他应用。GitHub Actions 执行核心检查和应用构建。干净提交上运行 `bash scripts/package-release.sh` 可生成并校验安装包、源码、安装说明和校验文件。
 
+本地已测试 `dist/BarFold.app` 且确认对应当前提交时，运行 `bash scripts/package-release.sh --use-built-app` 可直接封装该副本，保留同一份签名。脚本检查版本信息、签名和镜像内可执行文件。重新链接可能改变 ad-hoc 签名，即使版本号不变也会影响已授予的权限。
+
 - `Sources/BarFoldCore` 管理折叠状态、悬停、分区几何、搜索、识别策略和配置。
 - `Sources/BarFold` 包含原生菜单栏、界面、辅助功能、缩略图和快捷键。
 - `Sources/BarFoldDesign` 与 `scripts/BarFoldAssets` 生成应用和菜单栏图标。

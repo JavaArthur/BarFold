@@ -2,6 +2,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != "--use-built-app" ) ]]; then
+    echo "Usage: $0 [--use-built-app]" >&2
+    exit 2
+fi
+
 commit=$(git rev-parse HEAD)
 changes=$(git status --porcelain)
 if [[ -n "$changes" ]]; then
@@ -9,9 +14,14 @@ if [[ -n "$changes" ]]; then
     exit 1
 fi
 
-bash scripts/build-app.sh
+# Relinking even the same source can change an ad-hoc code requirement.
+# Allow packaging the exact copy whose permissions and behavior were tested.
+if [[ "${1:-}" != "--use-built-app" ]]; then
+    bash scripts/build-app.sh
+fi
 app="$PWD/dist/BarFold.app"
 cmp Resources/Info.plist "$app/Contents/Info.plist"
+codesign --verify --strict --deep -R='identifier "cn.aichanning.BarFold"' "$app"
 version=$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)
 arch=$(lipo -archs "$app/Contents/MacOS/BarFold")
 dmg="BarFold-$version-$arch.dmg"
