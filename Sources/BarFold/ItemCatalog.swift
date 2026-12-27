@@ -67,39 +67,69 @@ final class ItemCatalog {
     static func requestScreenRecording() { _ = CGRequestScreenCaptureAccess() }
 
     // Nonisolated async work keeps blocking AX messages off the AppKit run loop.
-    func discover(divider: CGRect, always: CGRect?, includeAlwaysHidden: Bool) async -> [MenuItem] {
+    func discover(divider: CGRect, always: CGRect?, includeAlwaysHidden: Bool, excluding: [CGRect] = []) async -> [MenuItem] {
         let screens = await MainActor.run { NSScreen.screens.map { StatusLayout.quartzRect($0.frame) } }
         guard let screen = screens.first(where: { $0.contains(CGPoint(x: divider.maxX - 1, y: divider.midY)) }) else { return [] }
 
-        func section(of rect: CGRect) -> ItemSection? {
+        @Sendable func section(of rect: CGRect) -> ItemSection? {
             CatalogPolicy.section(of: rect, divider: divider, alwaysDivider: always, screen: screen,
-                                  includeAlwaysHidden: includeAlwaysHidden)
+                                  includeAlwaysHidden: includeAlwaysHidden, excluding: excluding)
         }
 
-        var results: [MenuItem] = []
+        let systemHosts = ["com.apple.controlcenter", "com.apple.systemuiserver"]
         var hosts = Set<pid_t>()
+        func distinct(_ items: [MenuItem]) -> [MenuItem] {
+            let indices = CatalogPolicy.preferredIndices(items.map { ($0.id, $0.rect, hosts.contains($0.pid)) })
+            return indices.map { items[$0] }
+        }
+        var results: [MenuItem] = []
         if Self.accessibilityPermission {
             let own = ProcessInfo.processInfo.processIdentifier
-            for app in NSWorkspace.shared.runningApplications {
-                if Task.isCancelled { return [] }
-                let pid = app.processIdentifier
-                guard pid > 0, pid != own else { continue }
-                if app.bundleIdentifier == "com.apple.controlcenter" { hosts.insert(pid) }
-                let name = app.localizedName ?? "未知应用"
+            let apps = NSWorkspace.shared.runningApplications
+            hosts = Set(apps.filter { systemHosts.contains($0.bundleIdentifier ?? "") }.map(\.processIdentifier))
+            let pids = apps.map(\.processIdentifier).filter { $0 > 0 && $0 != own }
+            let hostPIDs = hosts
+            @Sendable func readExtras(_ pid: pid_t) -> [MenuItem] {
+                guard !Task.isCancelled else { return [] }
+                var items: [MenuItem] = []
                 for element in StatusAccessibility.extras(pid: pid) {
                     if Task.isCancelled { return [] }
-                    guard StatusAccessibility.pid(of: element) == pid,
-                          let rect = StatusAccessibility.rect(of: element),
-                          let section = section(of: rect) else { continue }
+                    // A system host may expose a child whose AX owner is a different process.
+                    guard let owner = StatusAccessibility.pid(of: element), owner > 0, owner != own,
+                          owner == pid || hostPIDs.contains(pid),
+                          let snapshot = StatusAccessibility.snapshot(of: element, pid: owner),
+                          let section = section(of: snapshot.rect) else { continue }
                     // Hidden elements sometimes retain their last on-screen frame.
-                    if !includeAlwaysHidden, always != nil, !StatusAccessibility.hit(element, at: rect) { continue }
-                    let id = StatusAccessibility.identity(of: element, pid: pid)
-                    results.append(MenuItem(id: id, pid: pid, title: StatusAccessibility.title(of: element) ?? name,
-                                            appName: name, rect: rect, section: section, image: app.icon, axElement: element))
+                    if !includeAlwaysHidden, always != nil, !StatusAccessibility.hit(element, at: snapshot.rect) { continue }
+                    let app = NSRunningApplication(processIdentifier: owner)
+                    let name = app?.localizedName ?? "未知应用"
+                    items.append(MenuItem(id: snapshot.id, pid: owner, title: snapshot.title ?? name,
+                                          appName: name, rect: snapshot.rect, section: section,
+                                          image: app?.icon, axElement: element))
                 }
+                return items
             }
-            let indices = CatalogPolicy.preferredIndices(results.map { ($0.id, $0.rect, hosts.contains($0.pid)) })
-            results = indices.map { results[$0] }
+
+            // Bound concurrent blocking requests. A stalled process should not
+            // serialize every app behind its AX timeout or exhaust the thread pool.
+            results = await withTaskGroup(of: [MenuItem].self) { group in
+                var remaining = pids.makeIterator()
+                var items: [MenuItem] = []
+                for _ in 0..<min(4, pids.count) {
+                    if let pid = remaining.next() { group.addTask { readExtras(pid) } }
+                }
+                for await batch in group {
+                    if Task.isCancelled { group.cancelAll(); return [] }
+                    items.append(contentsOf: batch)
+                    if let pid = remaining.next() { group.addTask { readExtras(pid) } }
+                }
+                return items
+            }
+            if Task.isCancelled { return [] }
+            // Merge duplicate AX owners before pairing windows. A proxy would
+            // otherwise consume the window belonging to the actual owner.
+            results.sort { $0.id < $1.id }
+            results = distinct(results)
         }
 
         let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
@@ -107,7 +137,7 @@ final class ItemCatalog {
             if Task.isCancelled { return [] }
             guard let window = StatusWindow(info), let section = section(of: window.rect) else { continue }
             let app = NSRunningApplication(processIdentifier: window.pid)
-            if app?.bundleIdentifier == "com.apple.controlcenter" { hosts.insert(window.pid) }
+            if systemHosts.contains(app?.bundleIdentifier ?? "") { hosts.insert(window.pid) }
             let matches = results.indices.filter { CatalogPolicy.samePosition(results[$0].rect, window.rect) }
             if let index = matches.first(where: { results[$0].pid == window.pid }) {
                 results[index].window = window
@@ -123,7 +153,8 @@ final class ItemCatalog {
                                     rect: window.rect, section: section, image: app?.icon, window: window))
         }
 
-        results.sort { $0.rect.minX < $1.rect.minX }
+        // Native windows discovered after a host AX proxy also take precedence.
+        results = distinct(results).sorted { $0.rect.minX < $1.rect.minX }
         var unknown = 0
         for index in results.indices where hosts.contains(results[index].pid) && results[index].title == results[index].appName {
             unknown += 1

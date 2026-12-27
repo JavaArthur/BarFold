@@ -154,6 +154,22 @@ check("catalog keeps distinct native items and unmatched hosts while removing du
     return CatalogPolicy.preferredIndices(candidates) == [1, 3, 4] &&
         CatalogPolicy.preferredIndices(Array(candidates.reversed())) == [0, 1, 2]
 }
+check("BarFold's hosted control is excluded while neighboring icons remain selectable") {
+    let button = CGRect(x: 960, y: 0, width: 42, height: 26)
+    func section(_ x: CGFloat) -> ItemSection? {
+        CatalogPolicy.section(of: CGRect(x: x, y: 0, width: 24, height: 24),
+                              divider: divider, alwaysDivider: permanent, screen: screen,
+                              includeAlwaysHidden: true, excluding: [button])
+    }
+    return section(969) == nil && section(936) == .visible && section(1002) == .visible
+}
+check("overlapping host reports collapse once and a later native window wins") {
+    let icon = CGRect(x: 960, y: 0, width: 26, height: 26)
+    let hosts = [("host:1", icon, true), ("host:2", icon.insetBy(dx: 3, dy: 2), true),
+                 ("host:3", icon.offsetBy(dx: 26, dy: 0), true)]
+    return CatalogPolicy.preferredIndices(hosts) == [0, 2] &&
+        CatalogPolicy.preferredIndices(hosts + [("window:1", icon, false)]) == [2, 3]
+}
 check("drop points lie across the requested boundaries even for narrow or empty hidden sections") {
     func point(_ section: ItemSection, always: CGRect? = permanent) -> CGPoint? {
         MenuGeometry.dropPoint(for: section, divider: divider, alwaysDivider: always, screen: screen)

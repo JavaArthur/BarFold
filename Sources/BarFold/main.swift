@@ -53,6 +53,7 @@ import BarFoldCore
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                     // Only inspect our own buttons. No desktop capture or accessibility access.
                     print("mode=\(model.mode.rawValue) rehideTimer=\(model.collapseTimerActive) hoverMonitor=\(model.hoverMonitorActive)")
+                    print("accessibility=\(model.accessibilityGranted) postEvents=\(model.postEventGranted) thumbnailsAllowed=\(model.screenGranted)")
                     for item in [model.layout.control, model.layout.divider, model.layout.permanent].compactMap({ $0 }) {
                         guard let button = item.button, let window = button.window else {
                             print("missing status button")
@@ -69,6 +70,16 @@ import BarFoldCore
                         print("pairedPermanentOnLeft=\(model.layout.permanentRect.map { $0.maxX <= divider.minX } ?? false)")
                     }
                     fflush(stdout)
+                    if arguments.contains("--diagnose-items"), model.mode.showsAllSections,
+                       let divider = model.layout.dividerRect {
+                        // Same read-only lookup as the editor. Never print titles, IDs, or thumbnails.
+                        Task { @MainActor in
+                            let found = await ItemCatalog().discover(divider: divider, always: model.layout.permanentRect,
+                                includeAlwaysHidden: true, excluding: model.controlExclusions)
+                            print("catalogCount=\(found.count) unique=\(Set(found.map(\.id)).count)")
+                            fflush(stdout)
+                        }
+                    }
                 }
             }
         }

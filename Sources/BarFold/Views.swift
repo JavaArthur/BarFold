@@ -2,9 +2,6 @@ import SwiftUI
 import BarFoldCore
 import BarFoldDesign
 
-// The stand-alone Command Line Tools may not include SwiftUIMacros.
-private typealias LocalState<Value> = SwiftUI.State<Value>
-
 extension ItemSection {
     var label: String { switch self { case .visible: return "常驻"; case .hidden: return "折叠"; case .alwaysHidden: return "始终隐藏" } }
     var symbol: String { switch self { case .visible: return "pin"; case .hidden: return "chevron.left.2"; case .alwaysHidden: return "eye.slash" } }
@@ -12,19 +9,21 @@ extension ItemSection {
 
 struct SettingsView: View {
     enum Page: String, CaseIterable {
+        case icons = "图标"
         case general = "菜单栏"
         case controls = "操作与启动"
         case permissions = "权限"
     }
     @ObservedObject var model: AppModel
-    @LocalState private var page: Page
+    private let initialPage: Page?
+    private var page: Page { initialPage ?? model.settingsPage }
     @Environment(\.colorScheme) private var scheme
     private var manual: Bool { model.mode == .manual }
     private var accent: Color { scheme == .dark ? Color(red: 0.29, green: 0.88, blue: 0.78) : Color(red: 0.01, green: 0.43, blue: 0.42) }
 
-    init(model: AppModel, initialPage: Page = .general) {
+    init(model: AppModel, initialPage: Page? = nil) {
         self.model = model
-        _page = LocalState(initialValue: initialPage)
+        self.initialPage = initialPage
     }
     private func binding<T>(_ key: WritableKeyPath<Preferences, T>) -> Binding<T> {
         Binding(get: { model.preferences[keyPath: key] }, set: { value in model.updatePreferences { $0[keyPath: key] = value } })
@@ -36,40 +35,55 @@ struct SettingsView: View {
                     .resizable().frame(width: 44, height: 44).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("BarFold").font(.system(size: 19, weight: .semibold, design: .rounded))
-                    Text(manual ? "手动整理中" : model.mode == .collapsed ? "已折叠" : model.isArranging ? "整理全部" : "已展开")
+                    Text(page == .icons ? "图标管理" : manual ? "手动整理中" : model.mode == .collapsed ? "已折叠" : model.isArranging ? "整理全部" : "已展开")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
-                Picker("设置页面", selection: $page) {
+                Picker("设置页面", selection: Binding(get: { page }, set: model.selectSettingsPage)) {
                     ForEach(Page.allCases, id: \.self) { item in Text(item.rawValue).tag(item) }
-                }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                }.labelsHidden().pickerStyle(.segmented).fixedSize().disabled(model.operationInProgress)
             }.padding(.horizontal, 22).frame(height: 72)
             Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    switch page {
-                    case .general: general
-                    case .controls: controls
-                    case .permissions: permissions
+            if page == .icons {
+                IconManager(model: model)
+            } else {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        switch page {
+                        case .general: general
+                        case .controls: controls
+                        case .permissions: permissions
+                        case .icons: EmptyView()
+                        }
                     }
-                }
-                .toggleStyle(.switch)
-                .controlSize(.small)
-                .padding(.horizontal, 24).padding(.vertical, 18)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }.id(page)
-            if !model.message.isEmpty {
-                Text(model.message).font(.callout).textSelection(.enabled)
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .padding(.horizontal, 24).padding(.vertical, 18)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 24).padding(.vertical, 8).background(.orange.opacity(0.1))
+                }.id(page)
+            }
+            if !model.message.isEmpty {
+                HStack {
+                    Text(model.message).font(.callout).textSelection(.enabled)
+                    Spacer(minLength: 0)
+                    if !model.configurationLocked {
+                        Button { model.message = "" } label: { Image(systemName: "xmark") }
+                            .buttonStyle(.plain).accessibilityLabel("关闭提示")
+                    }
+                }.padding(.horizontal, 24).padding(.vertical, 8).background(.orange.opacity(0.1))
             }
             Divider()
             HStack(spacing: 12) {
                 Text("v\(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "")")
                     .font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                Button("图标面板") { model.showPalette() }
-                Button(model.preferences.setupCompleted || model.configurationLocked ? "关闭" : "完成设置") { model.finishSetup() }
+                if page == .icons {
+                    Button("在菜单栏拖动") { model.beginManualArrangement() }
+                        .disabled(model.operationInProgress)
+                } else {
+                    Button("管理图标") { model.selectSettingsPage(.icons) }
+                }
+                Button(page == .icons ? "完成并收起" : model.preferences.setupCompleted || model.configurationLocked ? "关闭" : "完成设置") { model.finishSetup() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(model.operationInProgress)
             }.padding(.horizontal, 24).frame(height: 52)
@@ -149,16 +163,9 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var permissions: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("按需授权").font(.title3.weight(.semibold))
-            Text("折叠、悬停和按住 ⌘ 拖动图标，无需额外权限。").foregroundStyle(.secondary)
-        }
+        AccessNotice(model: model)
         section {
-            row("辅助功能", detail: "在面板中识别图标、打开原菜单或调整分区") {
-                permission("辅助功能", granted: model.accessibilityGranted, request: model.requestAccessibility)
-            }
-            Divider()
-            row("屏幕录制", detail: "仅用于单个图标窗口的缩略图，图片只保留在内存中") {
+            row("屏幕录制（可选）", detail: "只为独立窗口生成缩略图，分区和移动无需开启") {
                 permission("屏幕录制", granted: model.screenGranted, request: model.requestScreenshots)
             }
             Divider()
@@ -167,7 +174,7 @@ struct SettingsView: View {
                     .disabled(!model.screenGranted || model.configurationLocked)
             }
         }
-        Text("macOS 27 可能将多个图标合并在一个窗口。此时面板需要辅助功能来识别图标，并使用应用图标代替缩略图。")
+        Text("返回 BarFold 会自动检测授权。系统可能将多个图标合并到同一窗口，此时显示应用图标。按住 ⌘ 在菜单栏拖动无需额外权限。")
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 

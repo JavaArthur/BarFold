@@ -70,7 +70,7 @@ import BarFoldDesign
                 $0.launchCollapsed = true
             }
             model.setMode(.collapsed)
-            model.showSettings(); await settle()
+            model.showSettings(page: .general); await settle()
             record("settings pause hover and rehide", !model.hoverMonitorActive && !model.collapseTimerActive && model.mode == .collapsed)
             record("settings window opens", NSApp.windows.contains { $0.title == "BarFold · 设置" && $0.isVisible })
             let permissionBefore = ItemCatalog.accessibilityPermission

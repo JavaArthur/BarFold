@@ -8,6 +8,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN_DIR/BarFold" "$APP/Contents/MacOS/BarFold"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 swift run -c release BarFoldAssets "$APP/Contents/Resources"
-codesign --force --sign - --identifier cn.aichanning.BarFold "$APP"
+# Developers can reuse the same signing identity across updates. Never silently
+# fall back to ad hoc if an explicitly selected identity is unavailable.
+codesign --force --sign "${BARFOLD_SIGN_IDENTITY:--}" --identifier cn.aichanning.BarFold "$APP"
 codesign --verify --strict "$APP"
 printf '%s\n' "$APP"

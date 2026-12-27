@@ -3,14 +3,16 @@ import ApplicationServices
 import BarFoldCore
 
 enum InteractionFailure: LocalizedError {
-    case permission, stale, offscreen, creation, position, unconfirmed
+    case permission, postPermission, interrupted, stale, offscreen, creation, position, unconfirmed
     var errorDescription: String? {
         switch self {
-        case .permission: return "请先在系统设置中授予 BarFold 辅助功能权限。"
+        case .permission: return "BarFold 尚未获得辅助功能权限。请在权限页重新检测。"
+        case .postPermission: return "能读取图标，但系统尚未允许模拟鼠标操作。请在辅助功能中确认当前 BarFold 已开启，再重新检测。"
+        case .interrupted: return "检测到其他操作，已停止。请检查图标位置，松开鼠标后重试。"
         case .stale: return "图标或分界线已变化，请刷新后再试。"
         case .offscreen: return "这个图标仍在屏幕外。请先展开全部图标，或按住 Command 手动调整位置。"
         case .creation: return "无法创建鼠标事件，请稍后再试。"
-        case .position: return "未能确认图标已移入目标分区。部分系统图标无法移动，可按住 Command 手动尝试。"
+        case .position: return "未确认移入目标分区。请查看刷新后的列表，或按住 ⌘ 在菜单栏拖动。部分系统图标位置固定。"
         case .unconfirmed: return "应用未及时响应，请查看菜单是否已经打开。"
         }
     }
@@ -35,7 +37,7 @@ enum InteractionFailure: LocalizedError {
             }
         }
         let source = try await target(item, layout: layout, section: item.section, verifyPointer: true)
-        try await gesture(from: source.point, to: nil)
+        try await gesture(for: item, from: source.point, to: nil)
     }
 
     func move(_ item: MenuItem, to section: ItemSection, layout: StatusLayout) async throws {
@@ -48,13 +50,23 @@ enum InteractionFailure: LocalizedError {
                                                        alwaysDivider: layout.permanentRect, screen: source.screen) else {
             throw InteractionFailure.position
         }
-        try await gesture(from: source.point, to: destination)
-        try await Task.sleep(nanoseconds: 300_000_000)
-        do {
-            _ = try await target(item, layout: layout, section: section)
-        } catch InteractionFailure.stale {
-            throw InteractionFailure.position
+        try await gesture(for: item, from: source.point, to: destination)
+        // Both the item and the dividers can animate. Re-read the live layout
+        // without posting a second drag, even if the first read is stale.
+        var confirmed = false
+        for delay in [180, 140, 220, 250] {
+            try await Task.sleep(for: .milliseconds(delay))
+            do {
+                _ = try await target(item, layout: layout, section: section, verifyPointer: true)
+                if confirmed { return }
+                confirmed = true
+            } catch InteractionFailure.stale {
+                confirmed = false
+            } catch InteractionFailure.offscreen {
+                confirmed = false
+            }
         }
+        throw InteractionFailure.position
     }
 
     private nonisolated static func press(_ element: AXUIElement) async -> AXError {
@@ -69,8 +81,9 @@ enum InteractionFailure: LocalizedError {
             return rect
         }
         guard StatusAccessibility.pid(of: element) == item.pid,
-              StatusAccessibility.identity(of: element, pid: item.pid) == item.id,
-              let rect = StatusAccessibility.rect(of: element) else { throw InteractionFailure.stale }
+              let snapshot = StatusAccessibility.snapshot(of: element, pid: item.pid),
+              snapshot.id == item.id else { throw InteractionFailure.stale }
+        let rect = snapshot.rect
         if let window = item.window {
             guard let windowRect = window.currentRect(), CatalogPolicy.samePosition(windowRect, rect) else {
                 throw InteractionFailure.stale
@@ -84,7 +97,8 @@ enum InteractionFailure: LocalizedError {
                         verifyPointer: Bool = false) async throws -> (point: CGPoint, screen: CGRect) {
         let rect = try await Self.currentRect(item, verifyPointer: verifyPointer)
         try Task.checkCancellation()
-        guard let divider = layout.dividerRect, layout.permanent == nil || layout.permanentRect != nil else {
+        guard let divider = layout.dividerRect, let control = layout.control.button?.window?.frame,
+              layout.permanent == nil || layout.permanentRect != nil else {
             throw InteractionFailure.stale
         }
         let screens = NSScreen.screens.map { StatusLayout.quartzRect($0.frame) }
@@ -92,36 +106,67 @@ enum InteractionFailure: LocalizedError {
               MenuGeometry.validTarget(rect, on: [screen]) else { throw InteractionFailure.offscreen }
         let point = CGPoint(x: rect.midX, y: rect.midY)
         guard CatalogPolicy.section(of: rect, divider: divider, alwaysDivider: layout.permanentRect,
-                                    screen: screen, includeAlwaysHidden: true) == section else {
+                                    screen: screen, includeAlwaysHidden: true,
+                                    excluding: [StatusLayout.quartzRect(control)]) == section else {
             throw InteractionFailure.stale
         }
         return (point, screen)
     }
 
-    private func gesture(from start: CGPoint, to destination: CGPoint?) async throws {
-        let original = CGEvent(source: nil)?.location
-        let source = CGEventSource(stateID: .hidSystemState)
-        guard let down = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: start, mouseButton: .left),
-              let up = CGEvent(mouseEventSource: source, mouseType: .leftMouseUp, mouseCursorPosition: destination ?? start, mouseButton: .left) else {
-            throw InteractionFailure.creation
-        }
-        let flags: CGEventFlags = destination == nil ? [] : .maskCommand
-        down.flags = flags; up.flags = flags
-        // Always release the mouse button, including cancellation during the drag.
-        down.post(tap: .cghidEventTap)
-        defer {
-            up.post(tap: .cghidEventTap)
-            if let original { CGWarpMouseCursorPosition(original) }
-        }
-        try await Task.sleep(nanoseconds: 70_000_000)
-        if let destination {
-            for step in 1...8 {
-                let t = Double(step) / 8
-                let point = CGPoint(x: start.x + (destination.x - start.x) * t, y: start.y + (destination.y - start.y) * t)
-                guard let drag = CGEvent(mouseEventSource: source, mouseType: .leftMouseDragged, mouseCursorPosition: point, mouseButton: .left) else { throw InteractionFailure.creation }
-                drag.flags = .maskCommand; drag.post(tap: .cghidEventTap)
-                try await Task.sleep(nanoseconds: 20_000_000)
+    private func gesture(for item: MenuItem, from start: CGPoint, to destination: CGPoint?) async throws {
+        guard ItemCatalog.accessibilityPermission else { throw InteractionFailure.permission }
+        guard CGPreflightPostEventAccess() else { throw InteractionFailure.postPermission }
+        guard let source = CGEventSource(stateID: .privateState) else { throw InteractionFailure.creation }
+        source.localEventsSuppressionInterval = 0
+        source.setLocalEventsFilterDuringSuppressionState(
+            [.permitLocalMouseEvents, .permitLocalKeyboardEvents, .permitSystemDefinedEvents],
+            state: .eventSuppressionStateRemoteMouseDrag)
+
+        // Control Center can host a validated status window for another process.
+        // Keep the entire gesture in that process, never in the global HID stream.
+        let pid = item.window?.pid ?? item.pid
+        guard pid > 0, pid != ProcessInfo.processInfo.processIdentifier else { throw InteractionFailure.stale }
+        let moves = CGEventSource.counterForEventType(.hidSystemState, eventType: .mouseMoved)
+        func checkInput() throws {
+            try Task.checkCancellation()
+            guard !CGEventSource.buttonState(.hidSystemState, button: .left),
+                  !CGEventSource.buttonState(.hidSystemState, button: .right),
+                  !CGEventSource.buttonState(.hidSystemState, button: .center),
+                  CGEventSource.counterForEventType(.hidSystemState, eventType: .mouseMoved) == moves else {
+                throw InteractionFailure.interrupted
             }
+        }
+        func event(_ type: CGEventType, at point: CGPoint) throws -> CGEvent {
+            guard let event = CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: point, mouseButton: .left)
+            else { throw InteractionFailure.creation }
+            event.flags = destination == nil ? [] : .maskCommand
+            event.setIntegerValueField(.mouseEventClickState, value: 1)
+            if let window = item.window {
+                event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.id))
+                event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.id))
+            }
+            return event
+        }
+        let down = try event(.leftMouseDown, at: start)
+        let up = try event(.leftMouseUp, at: start)
+        up.setIntegerValueField(.mouseEventNumber, value: down.getIntegerValueField(.mouseEventNumber))
+        try checkInput()
+        down.postToPid(pid)
+        defer {
+            // On cancellation release at the last delivered point, not the
+            // requested endpoint. Do not warp the user's pointer back.
+            up.timestamp = DispatchTime.now().uptimeNanoseconds
+            up.postToPid(pid)
+        }
+        guard let destination else { return }
+        for step in 1...8 {
+            try await Task.sleep(for: .milliseconds(20))
+            try checkInput()
+            let t = Double(step) / 8
+            let point = CGPoint(x: start.x + (destination.x - start.x) * t, y: start.y + (destination.y - start.y) * t)
+            let drag = try event(.leftMouseDragged, at: point)
+            drag.postToPid(pid)
+            up.location = point
         }
     }
 }

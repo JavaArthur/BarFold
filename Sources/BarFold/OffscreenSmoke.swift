@@ -17,7 +17,7 @@ import BarFoldCore
             ("后台助手", "gearshape", .alwaysHidden)
         ]
         for small in [false, true] {
-            let settings = small ? NSSize(width: 580, height: 510) : NSSize(width: 640, height: 560)
+            let settings = small ? NSSize(width: 580, height: 510) : NSSize(width: 704, height: 600)
             let palette = small ? NSSize(width: 560, height: 360) : NSSize(width: 640, height: 490)
             for dark in [false, true] {
                 @MainActor func preview<V: View>(_ name: String, _ view: V, _ size: NSSize) throws {
@@ -32,6 +32,8 @@ import BarFoldCore
                 model.mode = .expanded
                 model.items = []
                 model.accessibilityGranted = false
+                model.postEventGranted = false
+                try preview("access", SettingsView(model: model, initialPage: .icons), settings)
                 try preview("general", SettingsView(model: model, initialPage: .general), settings)
                 model.preferences.setupCompleted = true
                 model.mode = .manual
@@ -51,11 +53,26 @@ import BarFoldCore
                     MenuItem(id: symbol, pid: 0, title: title, appName: "示例应用", rect: .zero,
                              section: section, image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil))
                 }
+                let session = UUID()
+                let reference = IconReference(session: session, id: model.items[0].id)
+                let decoded = try JSONDecoder().decode(IconReference.self, from: JSONEncoder().encode(reference))
+                guard decoded.resolve(in: Array(model.items.reversed()), session: session)?.id == reference.id,
+                      decoded.resolve(in: model.items, session: UUID()) == nil,
+                      decoded.resolve(in: Array(model.items.dropFirst()), session: session) == nil else {
+                    throw CocoaError(.coderInvalidValue)
+                }
+                model.mode = .allVisible
+                try preview("readonly", SettingsView(model: model, initialPage: .icons), settings)
+                model.postEventGranted = true
+                try preview("icons", SettingsView(model: model, initialPage: .icons), settings)
+                try preview("granted", SettingsView(model: model, initialPage: .permissions), settings)
+                model.mode = .expanded
                 try preview("palette", PaletteView(model: model), palette)
                 model.mode = .allVisible
                 try preview("arrange", PaletteView(model: model), palette)
             }
         }
+        print("PASS drag identity, stale sessions and removed items")
     }
 
     private static func render<V: View>(_ view: V, size: NSSize, dark: Bool, to url: URL) throws {

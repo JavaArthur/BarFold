@@ -10,7 +10,20 @@ import BarFoldCore
     @Published var message = ""
     @Published var refreshInProgress = false
     @Published var accessibilityGranted = false
+    @Published var postEventGranted = false
     @Published var screenGranted = false
+    @Published private(set) var editorVisible = false
+    @Published private(set) var settingsPage = SettingsView.Page.icons
+    @Published private(set) var pendingItemID: String?
+    @Published private(set) var permissionCheckedAt: Date?
+    private var permissionWatch: Task<Void, Never>?
+    private var beforeEditor: FoldMode?
+    private var catalogVisible: Bool { editorVisible || paletteVisible }
+    var canMoveItems: Bool { accessibilityGranted && postEventGranted }
+    var controlExclusions: [CGRect] {
+        guard let frame = layout.control.button?.window?.frame else { return [] }
+        return [StatusLayout.quartzRect(frame)]
+    }
     @Published var loginEnabled = false
     @Published var operationInProgress = false
     @Published var configurationLocked = false
@@ -50,8 +63,7 @@ import BarFoldCore
         self.store = PreferencesStore(url: configURL)
         super.init()
         if offscreen { return }
-        accessibilityGranted = ItemCatalog.accessibilityPermission
-        screenGranted = ItemCatalog.screenPermission
+        readPermissions()
         do {
             let firstRun = !FileManager.default.fileExists(atPath: configURL.path)
             preferences = try store.load()
@@ -109,6 +121,7 @@ import BarFoldCore
     }
     func toggle() {
         guard !operationInProgress else { return }
+        if editorVisible { beforeEditor = .collapsed; settingsWindow?.close(); return }
         if mode == .manual { settingsWindow?.close() }
         let next: FoldMode = mode == .collapsed ? .expanded : .collapsed
         if paletteVisible {
@@ -132,6 +145,12 @@ import BarFoldCore
     }
     func finishSetup() {
         guard !operationInProgress else { return }
+        if editorVisible {
+            if !preferences.setupCompleted && !configurationLocked { updatePreferences { $0.setupCompleted = true } }
+            beforeEditor = .collapsed
+            settingsWindow?.close()
+            return
+        }
         if preferences.setupCompleted || configurationLocked {
             settingsWindow?.close()
             return
@@ -171,8 +190,8 @@ import BarFoldCore
             paletteWindow?.level = next.palettePinned ? .floating : .normal
             if old.alwaysHiddenEnabled != next.alwaysHiddenEnabled {
                 checkLayout()
-                if paletteVisible { reloadAfterLayout() }
-            } else if old.thumbnailsEnabled != next.thumbnailsEnabled && paletteVisible {
+                if catalogVisible && !operationInProgress { reloadAfterLayout() }
+            } else if old.thumbnailsEnabled != next.thumbnailsEnabled && catalogVisible {
                 refresh()
             }
             scheduleCollapse()
@@ -255,14 +274,11 @@ import BarFoldCore
         checkLayout()
         scheduleCollapse()
         configureHover()
-        if paletteVisible { reloadAfterLayout() }
+        if catalogVisible && !operationInProgress { reloadAfterLayout() }
     }
     @objc private func activated() {
-        let hadAccessibility = accessibilityGranted
-        let hadScreen = screenGranted
-        accessibilityGranted = ItemCatalog.accessibilityPermission
-        screenGranted = ItemCatalog.screenPermission
-        if paletteVisible && (hadAccessibility != accessibilityGranted || hadScreen != screenGranted) { refresh() }
+        let changed = readPermissions()
+        if catalogVisible && (changed || (editorVisible && !refreshInProgress)) { refresh() }
         loginEnabled = SMAppService.mainApp.status == .enabled
     }
     @objc private func deactivated() {
@@ -270,11 +286,56 @@ import BarFoldCore
         setRecordingShortcut(false)
         if paletteVisible && !preferences.palettePinned && !operationInProgress { closePalette() }
     }
-    func requestAccessibility() { ItemCatalog.requestAccessibility(); activated() }
+    @discardableResult private func readPermissions() -> Bool {
+        let ax = ItemCatalog.accessibilityPermission
+        let events = CGPreflightPostEventAccess()
+        let screen = ItemCatalog.screenPermission
+        guard ax != accessibilityGranted || events != postEventGranted || screen != screenGranted else { return false }
+        accessibilityGranted = ax
+        postEventGranted = events
+        screenGranted = screen
+        return true
+    }
+    func recheckPermissions() {
+        readPermissions()
+        permissionCheckedAt = Date()
+        if catalogVisible { refresh() }
+    }
+    // An AX prompt returns before the user makes their decision. Never prompt from a timer.
+    private func watchPermissions() {
+        permissionWatch?.cancel()
+        permissionWatch = nil
+        guard !testMode, settingsWindow?.isVisible == true || paletteVisible else { return }
+        permissionWatch = Task { [weak self] in
+            for _ in 0..<60 {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                guard let self, self.settingsWindow?.isVisible == true || self.paletteVisible else { return }
+                if self.readPermissions() {
+                    self.permissionCheckedAt = Date()
+                    if self.catalogVisible { self.refresh() }
+                }
+            }
+        }
+    }
+    func requestAccessibility() {
+        readPermissions()
+        guard !canMoveItems else { recheckPermissions(); return }
+        if !accessibilityGranted { ItemCatalog.requestAccessibility() }
+        else { _ = CGRequestPostEventAccess() }
+        watchPermissions()
+    }
+    func openAccessibilitySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"),
+           !NSWorkspace.shared.open(url) {
+            message = "请打开系统设置 → 隐私与安全性 → 辅助功能。"
+        }
+        watchPermissions()
+    }
     func requestScreenshots() {
-        ItemCatalog.requestScreenRecording(); activated()
+        ItemCatalog.requestScreenRecording()
+        recheckPermissions()
         if screenGranted { updatePreferences { $0.thumbnailsEnabled = true } }
-        else { message = "在系统设置中允许屏幕录制后，可能需要退出并重新打开 BarFold。" }
+        else { watchPermissions() }
     }
     func setLogin(_ enabled: Bool) {
         do {
@@ -283,17 +344,51 @@ import BarFoldCore
             if SMAppService.mainApp.status == .requiresApproval { message = "请在系统设置 → 通用 → 登录项中批准 BarFold。"; SMAppService.openSystemSettingsLoginItems() }
         } catch { message = "开机启动设置失败：\(error.localizedDescription)" }
     }
-    func showSettings() {
+    func selectSettingsPage(_ page: SettingsView.Page) {
+        guard !operationInProgress else { return }
+        settingsPage = page
+        if page == .icons {
+            if paletteVisible { closePalette() }
+            guard !editorVisible else { return }
+            beforeEditor = pendingRestore ?? mode.afterClosingPalette
+            editorVisible = true
+            setMode(.allVisible)
+            reloadAfterLayout()
+        } else {
+            finishEditor()
+        }
+        if page == .icons || page == .permissions { watchPermissions() }
+        else { permissionWatch?.cancel() }
+    }
+    private func finishEditor() {
+        guard editorVisible else { return }
+        editorVisible = false
+        cancelDiscovery()
+        items.removeAll()
+        let restore = beforeEditor
+        beforeEditor = nil
+        if let restore { setMode(restore) }
+    }
+    func showSettings(page: SettingsView.Page = .icons) {
+        guard !operationInProgress else { return }
         if settingsWindow == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 560), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 704, height: 600), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
             window.contentMinSize = NSSize(width: 580, height: 510)
             window.title = "BarFold · 设置"; window.isReleasedWhenClosed = false; window.delegate = self
             window.contentView = NSHostingView(rootView: SettingsView(model: self)); window.center(); settingsWindow = window
         }
-        if let window = settingsWindow { hold(window); window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }
+        if let window = settingsWindow {
+            hold(window)
+            readPermissions()
+            if page == .icons && paletteVisible { closePalette() }
+            window.makeKeyAndOrderFront(nil)
+            selectSettingsPage(page)
+            NSApp.activate(ignoringOtherApps: true)
+        }
     }
     func showPalette(arrange: Bool = false) {
         guard !operationInProgress else { return }
+        if editorVisible { settingsWindow?.close() }
         if !paletteVisible { beforePalette = pendingRestore ?? mode.afterClosingPalette }
         setMode(arrange ? .allVisible : .expanded)
         if paletteWindow == nil {
@@ -354,7 +449,7 @@ import BarFoldCore
         cancelDiscovery()
     }
     func refresh() {
-        guard paletteVisible, !operationInProgress else { return }
+        guard catalogVisible, !operationInProgress else { return }
         cancelDiscovery()
         let version = refreshVersion
         let always = layout.permanentRect
@@ -363,13 +458,13 @@ import BarFoldCore
             message = "分界线位置异常，请按住 ⌘ 将图标移到线的左侧或右侧，留出分界线右边的窄空隙。"
             return
         }
-        accessibilityGranted = ItemCatalog.accessibilityPermission
-        screenGranted = ItemCatalog.screenPermission
+        readPermissions()
         refreshInProgress = true
         let arranging = isArranging
+        let excluded = controlExclusions
         captureTask = Task { [weak self] in
             guard let self else { return }
-            let found = await self.catalog.discover(divider: divider, always: always, includeAlwaysHidden: arranging)
+            let found = await self.catalog.discover(divider: divider, always: always, includeAlwaysHidden: arranging, excluding: excluded)
             guard !Task.isCancelled, version == self.refreshVersion else { return }
             defer { if version == self.refreshVersion { self.refreshInProgress = false } }
             guard self.layout.dividerRect == divider, self.layout.permanentRect == always else {
@@ -377,7 +472,13 @@ import BarFoldCore
                 self.message = "菜单栏位置已改变，请刷新图标。"
                 return
             }
-            self.items = found
+            // Keep rows under the user's pointer when moving several items in succession.
+            if self.editorVisible && !self.items.isEmpty {
+                let order = Dictionary(uniqueKeysWithValues: self.items.enumerated().map { ($1.id, $0) })
+                self.items = found.sorted { (order[$0.id] ?? Int.max) < (order[$1.id] ?? Int.max) }
+            } else {
+                self.items = found
+            }
             guard self.preferences.thumbnailsEnabled, self.screenGranted else { return }
             let images = await self.catalog.thumbnails(for: found)
             guard !Task.isCancelled, version == self.refreshVersion else { return }
@@ -391,7 +492,8 @@ import BarFoldCore
     }
     func activateItem(_ item: MenuItem) {
         guard paletteVisible, !operationInProgress, items.contains(where: { $0.id == item.id }) else { return }
-        guard accessibilityGranted else { message = "在设置中授权辅助功能后，即可通过面板打开原菜单。"; return }
+        readPermissions()
+        guard accessibilityGranted else { message = "请在权限页重新检测辅助功能。"; return }
         operationInProgress = true
         stopPaletteRefresh()
         paletteVisible = false
@@ -422,18 +524,45 @@ import BarFoldCore
         }
     }
     func moveItem(_ item: MenuItem, section: ItemSection) {
-        guard isArranging, paletteVisible, !operationInProgress, section != item.section,
-              items.contains(where: { $0.id == item.id }) else { return }
-        guard accessibilityGranted else { message = "请在设置中授权辅助功能，或按住 ⌘ 直接拖动菜单栏图标。"; return }
+        guard isArranging, catalogVisible, !operationInProgress,
+              let current = items.first(where: { $0.id == item.id && $0.pid == item.pid }),
+              current.section != section else { return }
+        readPermissions()
+        guard canMoveItems else { return }
         cancelDiscovery()
         operationInProgress = true
+        pendingItemID = item.id
+        if !configurationLocked { message = "" }
         Task {
+            defer {
+                pendingItemID = nil
+                operationInProgress = false
+                refresh()
+            }
             do {
-                try await interaction.move(item, to: section, layout: layout)
-                message = "图标已移到“\(section.label)”分区。"
-            } catch { message = error.localizedDescription }
-            operationInProgress = false
-            refresh()
+                var candidate = current
+                if section == .alwaysHidden && !preferences.alwaysHiddenEnabled {
+                    guard !configurationLocked else { return }
+                    updatePreferences { $0.alwaysHiddenEnabled = true }
+                    guard preferences.alwaysHiddenEnabled else { return }
+                    try await Task.sleep(for: .milliseconds(350))
+                    guard let divider = layout.dividerRect, let deep = layout.permanentRect,
+                          deep.maxX <= divider.minX else { throw InteractionFailure.stale }
+                    let fresh = await catalog.discover(divider: divider, always: deep, includeAlwaysHidden: true,
+                                                       excluding: controlExclusions)
+                    guard let match = fresh.first(where: { $0.id == current.id && $0.pid == current.pid }),
+                          divider == layout.dividerRect, deep == layout.permanentRect else { throw InteractionFailure.stale }
+                    candidate = match
+                }
+                guard catalogVisible, isArranging, NSApp.isActive else { throw InteractionFailure.stale }
+                if candidate.section != section {
+                    try await interaction.move(candidate, to: section, layout: layout)
+                }
+                if !editorVisible && !configurationLocked { message = "图标已移到「\(section.label)」。" }
+            } catch {
+                readPermissions()
+                if !configurationLocked { message = error.localizedDescription }
+            }
         }
     }
     private func hold(_ window: NSWindow) {
@@ -464,7 +593,7 @@ import BarFoldCore
         if let window = paletteWindow { release(window) }
     }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        sender !== paletteWindow || !operationInProgress
+        !operationInProgress || (sender !== paletteWindow && !editorVisible)
     }
     func windowWillClose(_ notification: Notification) {
         guard let window = notification.object as? NSWindow else { return }
@@ -472,6 +601,8 @@ import BarFoldCore
             finishPalette(afterActivation: false)
         } else {
             if window === settingsWindow {
+                finishEditor()
+                permissionWatch?.cancel()
                 setRecordingShortcut(false)
                 if !preferences.setupCompleted && !testMode { updatePreferences { $0.setupCompleted = true } }
             }
@@ -483,6 +614,7 @@ import BarFoldCore
         func add(_ title: String, _ selector: Selector, key: String = "") {
             let item = NSMenuItem(title: title, action: selector, keyEquivalent: key); item.target = self; menu.addItem(item)
         }
+        add("管理图标…", #selector(menuSettings), key: ",")
         if mode != .manual { add(mode == .collapsed ? "展开图标" : "折叠图标", #selector(menuToggle)) }
         add(mode == .manual ? "完成整理并折叠" : "在菜单栏整理…", #selector(menuManual))
         if !configurationLocked {
@@ -493,7 +625,7 @@ import BarFoldCore
         menu.addItem(.separator())
         add("悬停自动展开", #selector(menuHover))
         menu.items.last?.state = preferences.hoverToExpand ? .on : .off
-        menu.addItem(.separator()); add("设置…", #selector(menuSettings), key: ",")
+        menu.addItem(.separator()); add("菜单栏设置…", #selector(menuGeneral))
         add("退出 BarFold", #selector(menuQuit), key: "q")
         self.menu = menu; layout.popUp(menu)
     }
@@ -509,7 +641,8 @@ import BarFoldCore
     @objc private func menuToggle() { toggle() }
     @objc private func menuPalette() { showPalette() }
     @objc private func menuArrange() { showPalette(arrange: true) }
+    @objc private func menuGeneral() { showSettings(page: .general) }
     @objc private func menuSettings() { showSettings() }
     @objc private func menuQuit() { NSApp.terminate(nil) }
-    func cleanup() { timer?.invalidate(); hoverTimer?.invalidate(); stopPaletteRefresh(); layout.cleanup() }
+    func cleanup() { permissionWatch?.cancel(); timer?.invalidate(); hoverTimer?.invalidate(); stopPaletteRefresh(); layout.cleanup() }
 }
