@@ -51,7 +51,7 @@ final class StatusLayout {
             else { self.onPrimary?() }
         }
         dividerActions.action = { [weak self] in self?.onArrange?() }
-        configureDivider(divider, label: "左侧图标可折叠，按住 ⌘ 拖动。点击分界线开始或结束整理")
+        configureDivider(divider)
         apply(.expanded)
     }
 
@@ -62,13 +62,10 @@ final class StatusLayout {
         return pad
     }
 
-    private func configureDivider(_ item: NSStatusItem, label: String) {
+    private func configureDivider(_ item: NSStatusItem) {
         item.button?.target = dividerActions
-        item.button?.action = #selector(StatusActions.clicked(_:))
         item.button?.font = NSFont.systemFont(ofSize: 12, weight: .semibold)
         item.button?.imageScaling = .scaleNone
-        item.button?.toolTip = label
-        item.button?.setAccessibilityLabel(label)
     }
 
     func enablePermanent(_ enabled: Bool) {
@@ -77,7 +74,7 @@ final class StatusLayout {
             if split { permanentPad = Self.makePad("\(prefix).AlwaysPad") }
             let item = bar.statusItem(withLength: 22)
             item.autosaveName = "\(prefix).Always"
-            configureDivider(item, label: "始终隐藏分界线，左侧图标仅在整理时显示")
+            configureDivider(item)
             permanent = item
         } else {
             if let permanent { bar.removeStatusItem(permanent) }
@@ -100,8 +97,13 @@ final class StatusLayout {
         let manual = mode == .manual
         func display(_ item: NSStatusItem?, hidden: Bool, deep: Bool) {
             guard let item, let button = item.button else { return }
-            // The large backing item is only a spacer. Keep both its hit area and
-            // artwork out of the way while the section is folded.
+            let destination = permanent == nil ? "「← 折叠」左边" : "两条线之间"
+            let help = deep ? "按住 ⌘ 拖到「始终隐藏」左边，以后只在整理时显示" :
+                manual ? "按住 ⌘ 拖到\(destination)，日常展开时可见" : "点击开始整理，按住 ⌘ 拖动图标"
+            button.toolTip = hidden ? nil : help
+            button.setAccessibilityLabel(help)
+            // In manual mode these are drop landmarks. An exploratory click must not end the session.
+            button.action = manual || hidden ? nil : #selector(StatusActions.clicked(_:))
             button.isEnabled = !hidden
             button.title = manual ? (deep ? "← 始终隐藏" : "← 折叠") : ""
             button.imagePosition = manual ? .imageTrailing : .imageOnly
@@ -123,7 +125,7 @@ final class StatusLayout {
     var primaryAction: PrimaryAction = .fold { didSet { updateActionLabel() } }
     private func updateActionLabel() {
         if mode == .manual {
-            control.button?.toolTip = "整理中 · 按住 ⌘ 把图标拖到实线左边，点此完成并折叠"
+            control.button?.toolTip = permanent == nil ? "按住 ⌘ 把图标拖到实线左边，点此完成" : "按住 ⌘ 把图标拖到两条线之间，点此完成"
             control.button?.setAccessibilityLabel("BarFold，完成整理并折叠")
             return
         }

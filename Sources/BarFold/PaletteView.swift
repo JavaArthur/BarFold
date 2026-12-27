@@ -149,7 +149,7 @@ struct PaletteView: View {
     }
 
     private var permanentToggle: some View {
-        Toggle("启用始终隐藏", isOn: Binding(get: { model.preferences.alwaysHiddenEnabled },
+        Toggle("始终隐藏（虚线）", isOn: Binding(get: { model.preferences.alwaysHiddenEnabled },
             set: { enabled in model.updatePreferences { $0.alwaysHiddenEnabled = enabled } }))
             .toggleStyle(.switch)
             .controlSize(.small)
@@ -188,10 +188,10 @@ struct PaletteView: View {
             .font(.title3.weight(.semibold))
         Text(model.accessibilityGranted
              ? "检查分界线的位置，确认其他菜单栏工具没有隐藏图标，再按 ⌘R 刷新。"
-             : "按住 ⌘，把不常用的图标拖到实线左侧。常用图标留在右侧。")
+             : "点「去菜单栏整理」，按住 ⌘ 拖动图标，松手后点「完成」。")
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
-        SectionGuide(permanent: model.preferences.alwaysHiddenEnabled)
+        ArrangementExample(permanent: model.preferences.alwaysHiddenEnabled, time: 4, playing: false, hover: model.preferences.hoverToExpand)
             .frame(maxWidth: 460)
         HStack(spacing: 16) {
             Button("去菜单栏整理") { model.beginManualArrangement() }

@@ -65,6 +65,9 @@ import BarFoldCore
                         print("\(item.autosaveName ?? "?") visible=\(visible) frame=\(frame) title=\(button.title) image=\(image)")
                     }
                     print("pairedBoundary=\(model.layout.dividerRect != nil)")
+                    if let divider = model.layout.dividerRect, model.preferences.alwaysHiddenEnabled && model.mode.showsAllSections {
+                        print("pairedPermanentOnLeft=\(model.layout.permanentRect.map { $0.maxX <= divider.minX } ?? false)")
+                    }
                     fflush(stdout)
                 }
             }

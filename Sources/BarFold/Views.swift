@@ -85,7 +85,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Text(manual ? "正在整理菜单栏" : "隐藏不常用的图标")
                         .font(.title3.weight(.semibold))
-                    Text(manual ? "按住 ⌘，把图标拖到「← 折叠 ┃」左侧，再点「完成」。" : "点「开始整理」，按住 ⌘ 把菜单栏图标拖到实线左侧。")
+                    Text(model.preferences.alwaysHiddenEnabled ? "按住 ⌘ 拖到两条线之间，松手后点「完成」。" : "按住 ⌘ 拖到「← 折叠」左边，松手后点「完成」。")
                         .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
@@ -93,7 +93,7 @@ struct SettingsView: View {
                     .buttonStyle(.borderedProminent).controlSize(.large)
                     .disabled(model.operationInProgress)
             }
-            SectionGuide(permanent: model.preferences.alwaysHiddenEnabled)
+            ArrangementGuide(permanent: model.preferences.alwaysHiddenEnabled, hover: model.preferences.hoverToExpand)
         }
         section {
             row("悬停展开", detail: "指针停在 BarFold 按钮上时展开") {
@@ -107,11 +107,11 @@ struct SettingsView: View {
                 timePicker("自动收起", \.autoCollapseSeconds, choices: [0, 1, 3, 5, 8, 15, 30])
             }
             Divider()
-            row("始终隐藏", detail: "虚线左侧的图标只在整理时出现") {
+            row("始终隐藏（虚线）", detail: model.preferences.alwaysHiddenEnabled ? "仅整理时显示虚线和它左边的图标" : "开启后，点「开始整理」就能看到虚线") {
                 toggle("始终隐藏", \.alwaysHiddenEnabled)
             }
         }.disabled(model.configurationLocked)
-        Text("整理时会保持展开。下次也可以按住 ⇧ 点击 BarFold 按钮开始整理。")
+        Text("按住 ⇧ 点击 BarFold 也能开始整理。整理时会一直展开。")
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
@@ -200,46 +200,5 @@ struct SettingsView: View {
     @ViewBuilder private func permission(_ title: String, granted: Bool, request: @escaping () -> Void) -> some View {
         if granted { Label("已授权", systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
         else { Button("授权", action: request).controlSize(.regular).accessibilityLabel("授权\(title)") }
-    }
-}
-
-struct SectionGuide: View {
-    let permanent: Bool
-    @Environment(\.colorScheme) private var scheme
-    private var ink: Color { scheme == .dark ? .mint : Color(red: 0, green: 0.4, blue: 0.37) }
-
-    var body: some View {
-        HStack(spacing: 4) {
-            if permanent {
-                group("始终隐藏", symbols: ["moon", "timer"], tint: .secondary)
-                boundary(true)
-            }
-            group("折叠", symbols: ["cloud", "headphones", "bell"], tint: ink)
-            boundary(false)
-            group("常驻", symbols: ["wifi", "battery.75percent", "clock"], tint: .primary)
-            Image(nsImage: BrandIcon.status(.folded))
-                .frame(width: 30).accessibilityLabel("BarFold 入口")
-        }
-        .padding(.horizontal, 12).padding(.vertical, 12)
-        .background(LinearGradient(colors: [Color.teal.opacity(0.14), Color.teal.opacity(0.035)],
-                                   startPoint: .leading, endPoint: .trailing), in: RoundedRectangle(cornerRadius: 14))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.teal.opacity(0.17)))
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(permanent ? "从左到右依次为始终隐藏、虚线、折叠、实线、常驻和入口" : "实线左侧折叠，右侧常驻")
-    }
-
-    private func group(_ title: String, symbols: [String], tint: Color) -> some View {
-        VStack(spacing: 7) {
-            HStack(spacing: 12) {
-                ForEach(symbols, id: \.self) { symbol in
-                    Image(systemName: symbol).font(.system(size: 15, weight: .medium))
-                }
-            }.frame(height: 19)
-            Text(title).font(.system(size: 11, weight: .medium))
-        }.foregroundStyle(tint).frame(maxWidth: .infinity)
-    }
-    private func boundary(_ dashed: Bool) -> some View {
-        Image(nsImage: BrandIcon.separator(permanent: dashed, compact: true))
-            .resizable().frame(width: 8, height: 34).foregroundStyle(ink)
     }
 }

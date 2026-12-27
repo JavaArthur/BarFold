@@ -485,6 +485,9 @@ import BarFoldCore
         }
         if mode != .manual { add(mode == .collapsed ? "展开图标" : "折叠图标", #selector(menuToggle)) }
         add(mode == .manual ? "完成整理并折叠" : "在菜单栏整理…", #selector(menuManual))
+        if !configurationLocked {
+            add(preferences.alwaysHiddenEnabled ? "关闭始终隐藏（移除虚线）" : "显示虚线并整理", #selector(menuPermanent))
+        }
         add("图标面板…", #selector(menuPalette))
         add("在面板整理全部…", #selector(menuArrange))
         menu.addItem(.separator())
@@ -497,6 +500,11 @@ import BarFoldCore
     func menuWillOpen(_ menu: NSMenu) { if !menuHeld { menuHeld = true; fold.beginHold(); scheduleCollapse(); configureHover() } }
     func menuDidClose(_ menu: NSMenu) { if menuHeld { menuHeld = false; fold.endHold(); scheduleCollapse(); configureHover() } }
     @objc private func menuHover() { updatePreferences { $0.hoverToExpand.toggle() } }
+    @objc private func menuPermanent() {
+        guard !operationInProgress else { return }
+        updatePreferences { $0.alwaysHiddenEnabled.toggle() }
+        if preferences.alwaysHiddenEnabled { beginManualArrangement() }
+    }
     @objc private func menuManual() { toggleManualArrangement() }
     @objc private func menuToggle() { toggle() }
     @objc private func menuPalette() { showPalette() }

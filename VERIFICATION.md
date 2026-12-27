@@ -1,3 +1,12 @@
+# BarFold 0.4.1 验证记录
+
+2026-12-27 · Apple Silicon · macOS 27.2 · 单屏。
+
+- `swift run BarFoldCoreChecks` 通过 35/35，`bash scripts/build-app.sh` 构建及 ad-hoc 签名验证通过。Command Line Tools 仍报告两个开发目录缺失的链接器警告。
+- `bash scripts/smoke.sh --offscreen` 通过 52/52 张离屏渲染检查。新增 24 张示例覆盖虚线开关、明暗外观及拖动、放置、收起、再次展开。另用相同的 SwiftUI 视图逐帧导出 10 秒演示，抽查关键帧。
+- 本机从 0.4.0 保留偏好升级，后台以 `--arrange --diagnose-layout` 启动。确认虚线、实线及「完成」窗口可见，两条分界线的配对和顺序有效，整理时未启动自动收起计时器，前台应用不变。
+- 未移动系统指针，未操作第三方图标。新增两项分界线点击回归检查，属于会激活测试窗口的交互式测试，本轮未执行。
+
 # BarFold 0.4.0 验证记录
 
 2026-12-27 · Apple Silicon · macOS 27.2 · 单屏。

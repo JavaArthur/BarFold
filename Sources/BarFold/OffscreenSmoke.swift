@@ -36,6 +36,11 @@ import BarFoldCore
                 model.preferences.setupCompleted = true
                 model.mode = .manual
                 try preview("manual", SettingsView(model: model, initialPage: .general), settings)
+                for second in [0, 2, 4, 6, 7, 9] {
+                    let demo = ArrangementExample(permanent: small, time: Double(second), playing: true, hover: true)
+                        .background(Color(nsColor: .windowBackgroundColor))
+                    try preview("demo-\(second)", demo, NSSize(width: 460, height: 102))
+                }
                 model.mode = .expanded
                 try preview("controls", SettingsView(model: model, initialPage: .controls), settings)
                 try preview("permissions", SettingsView(model: model, initialPage: .permissions), settings)

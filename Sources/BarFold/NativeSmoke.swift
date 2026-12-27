@@ -156,6 +156,10 @@ import BarFoldDesign
             record("manual divider is labelled and the exit is visible", visible(model.layout.divider) && controlVisible &&
                    model.layout.divider.button?.image != nil && model.layout.divider.button?.title == "← 折叠" &&
                    model.layout.control.button?.title == "完成")
+            model.layout.divider.button?.performClick(nil)
+            record("clicking the solid marker keeps manual arrangement open", model.mode == .manual)
+            model.layout.permanent?.button?.performClick(nil)
+            record("clicking the dashed marker keeps manual arrangement open", model.mode == .manual)
             model.showPalette(); await settle()
             model.closePalette(); await settle()
             record("temporary palette returns to manual arrangement", model.mode == .manual && !model.collapseTimerActive)
